@@ -1,6 +1,85 @@
 {
-  "version": "0.2.13",
+  "version": "0.2.14",
   "releases": [
+    {
+      "version": "0.2.14",
+      "date": "2026-11-29",
+      "title": "Feedback review: records, retests and help",
+      "items": [
+        {
+          "text": "Finalized plans and signed debriefs are locked. Only the examiner of record signs a debrief, and office staff cannot change examiner work. Records are voided with a reason instead of deleted.",
+          "roles": []
+        },
+        {
+          "text": "Sign-up is by invitation only. Members of the same organization are checked on every record they open or change.",
+          "roles": []
+        },
+        {
+          "text": "Retest plans credit an Area of Operation only when every planned task in it was graded satisfactory on the earlier attempt, per 14 CFR 61.43(f), with a warning when the 60-day window is close.",
+          "roles": []
+        },
+        {
+          "text": "Signed results now show a DMS card with the details to enter in the FAA Designee Management System, and the dashboard reminds you of results more than 7 days old that are not marked reported.",
+          "roles": []
+        },
+        {
+          "text": "The schedule can be downloaded as a calendar file (.ics).",
+          "roles": []
+        },
+        {
+          "text": "New How-to guides page, plus a short how-to on each page, and a Start here checklist on the dashboard.",
+          "roles": []
+        },
+        {
+          "text": "New Plan and export page for administrators: plan, seats, AI use this month and a download of all your organization's records.",
+          "roles": []
+        },
+        {
+          "text": "Debriefs are easier on a tablet: larger grade buttons, ground and flight timers, and high contrast mode.",
+          "roles": []
+        },
+        {
+          "text": "Landing gear on the aircraft record (wheels, floats or amphibian) now decides which wheel-gear tasks the plan requires.",
+          "roles": []
+        },
+        {
+          "text": "Profile shows your sign-in email as read only, and password fields have show and strength checks that work on iPad.",
+          "roles": []
+        },
+        {
+          "text": "Pass rate on every report is passed divided by passed plus failed. Discontinued tests are not counted.",
+          "roles": []
+        },
+        {
+          "text": "The audit trail shows what changed in each record.",
+          "roles": []
+        },
+        {
+          "text": "The app keeps working on a weak connection and checks for updates in the background with less data.",
+          "roles": []
+        },
+        {
+          "text": "Fixed: a plan could save a blank category or class when the aircraft record stored the class in words.",
+          "roles": []
+        },
+        {
+          "text": "If an organization's plan lapses, the app becomes read only for new plans, AI and seats. Existing records stay available.",
+          "roles": []
+        },
+        {
+          "text": "Help inbox for sign-in and account requests, with reset link and reset authenticator actions.",
+          "roles": [
+            "owner"
+          ]
+        },
+        {
+          "text": "FAA files waiting for review are listed on the Platform page with an Accept button. The FAA file check runs every Monday.",
+          "roles": [
+            "owner"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.2.13",
       "date": "2026-11-21",

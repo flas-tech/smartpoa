@@ -15,6 +15,13 @@ const HOURLY_LIMIT = 60;
 const clip = (v: unknown, n: number) => String(v ?? "").replace(/[\u0000-\u001f]+/g, " ").slice(0, n);
 
 type Style = { tone?: string; detail?: string; language?: string; narrative?: string; risk?: string; temperature?: number };
+const KINDS = ["master_scenario", "task_scenarios", "questions", "pretest_checklist"];
+// Style values are short labels chosen in settings; keep letters, spaces and a few separators only.
+function cleanStyle(v: any): Style {
+  const o = v && typeof v === "object" ? v : {};
+  const w = (x: unknown) => String(x ?? "").replace(/[^A-Za-z ,/&()-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
+  return { tone: w(o.tone), detail: w(o.detail), language: w(o.language), narrative: w(o.narrative), risk: w(o.risk), temperature: Number(o.temperature) };
+}
 function styleLine(s: Style = {}) {
   return `Style: ${s.tone || "Professional"} tone, ${s.detail || "Concise"} detail, ${s.language || "Technical"} language, ${s.narrative || "Narrative"} style, ${s.risk || "Low Risk"} emphasis.`;
 }
@@ -73,15 +80,17 @@ Deno.serve(async (req) => {
   if (!allowed) return j({ error: "Only examiners with a verified authenticator session can use AI drafting" }, 403, h);
 
   const admin = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
-  const since = new Date(Date.now() - 3600_000).toISOString();
-  const { count } = await admin.from("ai_usage").select("id", { count: "exact", head: true }).eq("user_id", who.user.id).gte("at", since);
-  if ((count ?? 0) >= HOURLY_LIMIT) return j({ error: "AI drafting limit reached for this hour. Try again later." }, 429, h);
   const { data: key } = await admin.rpc("app_secret", { p_name: "grok_api_key" });
   if (!key) return j({ error: "AI drafting is not configured" }, 503, h);
+  const kind = clip(body.kind, 40);
+  if (!KINDS.includes(kind)) return j({ error: "unknown kind" }, 400, h);
+  // Hourly per-user, daily and monthly per-organization caps are checked and the call recorded in one locked step.
+  const { data: rsv, error: rErr } = await admin.rpc("ai_reserve", { p_org: orgId, p_user: who.user.id, p_kind: kind, p_model: MODEL, p_hourly: HOURLY_LIMIT });
+  if (rErr || !rsv) return j({ error: "AI drafting is unavailable right now. Try again later." }, 503, h);
+  if (rsv.error) return j({ error: rsv.error }, 429, h);
 
-  const s: Style = body.style ?? {};
-  const kind = String(body.kind ?? "");
-  const log = (ok: boolean, u: any = {}) => admin.from("ai_usage").insert({ org_id: orgId, user_id: who.user.id, kind, model: MODEL, prompt_tokens: u.prompt_tokens ?? null, completion_tokens: u.completion_tokens ?? null, ok });
+  const s: Style = cleanStyle(body.style);
+  const log = (ok: boolean, u: any = {}) => admin.from("ai_usage").update({ prompt_tokens: u.prompt_tokens ?? null, completion_tokens: u.completion_tokens ?? null, ok }).eq("id", rsv.id);
   try {
     if (kind === "master_scenario") {
       const p = body.payload ?? {};
@@ -157,6 +166,7 @@ ${DISCLAIM} Return only a JSON array with one object per input item, in order: {
       await log(true, r.usage);
       return j({ endorsements: list(o.endorsements), experience: list(o.experience), model: MODEL }, 200, h);
     }
+    await log(false);
     return j({ error: "unknown kind" }, 400, h);
   } catch (e) {
     await log(false);

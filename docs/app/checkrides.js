@@ -68,7 +68,7 @@
     const canEdit = can('org_admin', 'examiner', 'office');
     const st = { future: params.get('all') ? false : true, from: '', to: '', apt: '', type: '', name: '', grade: '', cls: '' };
     c.innerHTML = head('Checkride schedule', 'Scheduled and completed checkrides with results and ground and flight times. Build a plan of action from any scheduled checkride.',
-      (canEdit ? '<button class="btn" id="add">Schedule checkride</button>' : '') + (can('org_admin', 'examiner', 'auditor') ? '<a class="btn ghost" href="#/checkride-reports">Outcome reports</a>' : '')) +
+      (canEdit ? '<button class="btn" id="add">Schedule checkride</button>' : '') + (can('org_admin', 'examiner', 'auditor') ? '<a class="btn ghost" href="#/checkride-reports">Outcome reports</a>' : '') + '<button class="btn ghost" id="ics" title="Download the checkrides shown below as a calendar file">Calendar file (.ics)</button>') +
       `<div class="card"><div class="form-grid3" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
         <label class="check sm" style="margin-top:1.6rem"><input type="checkbox" id="fu" ${st.future ? 'checked' : ''}> Future only</label>
         <label>From<input type="date" id="f1"></label><label>To<input type="date" id="f2"></label>
@@ -78,6 +78,7 @@
         <label>Grade<select id="f6"><option value="">All</option>${Object.entries(GRADES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
         <label>Class<select id="f7"><option value="">All</option>${CLASSES.map((x) => `<option>${x}</option>`).join('')}</select></label></div></div>
       <div class="card flush"><div class="table-wrap"><table class="t" id="tb"><thead><tr><th>Date / time</th><th>Applicant</th><th>Certificate</th><th>Test type</th><th>Airport</th><th>Aircraft</th><th>Result</th></tr></thead><tbody></tbody></table></div></div>`;
+    let shown = [];
     const render = () => {
       const now = new Date().toISOString();
       const list = rows.filter((r) => {
@@ -93,11 +94,17 @@
         return true;
       });
       if (!st.future) list.reverse();
+      shown = list;
       qs('#tb tbody', c).innerHTML = list.length ? list.map((r) => { const a = AP[r.applicant_id]; return `<tr class="click" data-id="${r.id}"><td class="sm">${esc(fmtDT(r.scheduled_at) || 'Not scheduled')}</td><td><span class="strong sm">${esc(name(a))}</span><div class="xs muted">${esc(r.school || '')}</div></td><td class="sm">${esc(GRADES[r.grade_sought] || '—')} ${esc(r.class || '')}</td><td class="sm">${esc(r.test_type)}</td><td class="sm mono">${esc(r.departure_airport || '')}</td><td class="sm">${esc(r.aircraft_make_model || '')}<div class="xs muted">${esc(r.tail_number || '')}</div></td><td>${resultPill(r.result)}${r.poa_id ? ' <span class="pill accent">POA</span>' : ''}</td></tr>`; }).join('')
         : `<tr><td colspan="7"><div class="empty"><span class="strong">No checkrides match</span>${st.future ? 'Untick "Future only" to see past checkrides.' : ''}</div></td></tr>`;
       qsa('tr[data-id]', c).forEach((tr) => tr.onclick = () => checkrideForm(rows.find((r) => r.id === tr.dataset.id), apps, () => viewSchedule(m, params)));
     };
     qs('#fu', c).onchange = (e) => { st.future = e.target.checked; render(); };
+    qs('#ics', c).onclick = () => {
+      const ev = shown.filter((r) => r.scheduled_at && /T\d\d:/.test(r.scheduled_at));
+      if (!ev.length) { A.toast('No checkrides with a date and time in this list.'); return; }
+      A.downloadIcs('smartpoa-checkrides.ics', ev.map((r) => { const a = AP[r.applicant_id]; return { uid: r.id, start: r.scheduled_at, hours: 4, title: ('Checkride: ' + name(a) + ' · ' + (GRADES[r.grade_sought] || '') + ' ' + (r.class || '')).trim(), location: r.departure_airport || '', desc: [r.test_type, r.aircraft_make_model, r.school].filter(Boolean).join(' · ') }; }));
+    };
     [['#f1', 'from'], ['#f2', 'to'], ['#f3', 'apt'], ['#f4', 'type'], ['#f5', 'name'], ['#f6', 'grade'], ['#f7', 'cls']].forEach(([s, k]) => { const el = qs(s, c); el.oninput = el.onchange = () => { st[k] = el.value.trim(); render(); }; });
     render();
     if (qs('#add', c)) qs('#add', c).onclick = () => checkrideForm(params.get('applicant') ? { applicant_id: params.get('applicant') } : null, apps, () => viewSchedule(m, params));
@@ -200,7 +207,7 @@
     const schools = Array.from(new Set(apps.map((a) => a.school).filter(Boolean))).sort();
     const cfis = Array.from(new Set(apps.map((a) => a.recommending_instructor).filter(Boolean))).sort();
     const st = { type: '', grade: '', cls: '', school: '', cfi: '', from: '', to: '' };
-    c.innerHTML = head('Checkride outcomes', 'Results, pass rate and average ground and flight time from checkride records. Pass rate = temporary certificates / (temporary certificates + disapprovals).', '<a class="btn ghost" href="#/reports">Debrief reports</a><button class="btn ghost" id="csv">Export CSV</button>') +
+    c.innerHTML = head('Checkride outcomes', 'Results, pass rate and average ground and flight time from checkride records. Pass rate = passes / (passes + disapprovals); discontinued and cancelled tests are excluded, the same everywhere in smartPOA.', '<a class="btn ghost" href="#/reports">Debrief reports</a><button class="btn ghost" id="csv">Export CSV</button>') +
       `<div class="card"><div class="form-grid3" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
       <label>Test type<select id="r1"><option value="">All</option>${TEST_TYPES.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>
       <label>Grade<select id="r2"><option value="">All</option>${Object.entries(GRADES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>

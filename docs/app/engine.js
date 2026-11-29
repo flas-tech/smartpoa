@@ -41,6 +41,17 @@
     const c = elementClasses(task, e); return !c || c.includes(cls);
   }
   function taskKey(area, task) { return area.roman + '.' + task.letter; }
+  function localDay(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  // 14 CFR 61.43(f): credit is given only for Areas of Operation passed. A failed or unfinished Task brings back its whole Area.
+  // prior = { results, plannedKeys (tasks included on the earlier plan), creditAreas (credit carried from an earlier retest) }
+  function creditFromAttempt(prior) {
+    const res = prior.results || {}; const byArea = {};
+    (prior.plannedKeys || []).forEach((k) => { const a = k.split('.')[0]; (byArea[a] = byArea[a] || []).push(k); });
+    const credited = new Set(prior.creditAreas || []); const open = [];
+    Object.entries(byArea).forEach(([a, ks]) => { if (ks.every((k) => res[k] && res[k].grade === 'S')) credited.add(a); else { credited.delete(a); ks.forEach((k) => { if (!res[k] || res[k].grade !== 'S') open.push(k); }); } });
+    return { creditAreas: Array.from(credited), retestTasks: open };
+  }
+  function daysBetween(a, b) { if (!a || !b) return null; return Math.round((new Date(b + 'T12:00:00') - new Date(String(a).slice(0, 10) + 'T12:00:00')) / 86400000); }
   function elementCodes(doc, area, task) {
     // PTS objective items have no FAA codes; synthesize stable local references.
     return task.elements.map((e, i) => e.code || (doc.num.replace(/^FAA-S-/, '') + '.' + area.roman + '.' + task.letter + '.' + e.num + (e.sub || '')));
@@ -118,7 +129,7 @@
   }
   function ktCheck(exp, tests, testDate) {
     const on = (tests || []).map((t) => Object.assign({}, t, { code: ktCode(t), until: t.expires || ktValidUntil(ktCode(t), t.date) }));
-    const day = testDate || new Date().toISOString().slice(0, 10);
+    const day = testDate || localDay();
     const miss = [], expired = [], ok = [];
     (exp.tests || []).forEach((e) => { const hit = on.filter((t) => e.anyOf.includes(t.code)); if (!hit.length) miss.push(e.label); else { const good = hit.find((t) => !t.until || t.until >= day); if (good) ok.push(good.code); else expired.push(hit[0].code + ' (expired ' + hit[0].until + ')'); } });
     const extra = on.filter((t) => t.code && !ok.includes(t.code)).map((t) => t.code);
@@ -203,7 +214,7 @@
       const nr = !picks && !addl && NOTE_RULES[doc.id] && NOTE_RULES[doc.id][area.roman];
       const nrOn = nr && (!nr.when || nr.when(profile));
       const wheel = {}; (area.notes || []).forEach((n) => { const m = /Task ([A-Z]) must be tested in addition .*wheel-type landing gear/i.exec(n); if (m) wheel[m[1]] = n; });
-      if (!picks && !addl) Object.keys(wheel).forEach((l) => { grp[l] = { req: false, why: 'Required in addition only if the applicant supplies a helicopter with wheel-type landing gear (' + doc.num + ' Area ' + area.roman + ' note)' }; });
+      if (!picks && !addl) Object.keys(wheel).forEach((l) => { grp[l] = profile.gear === 'wheels' ? { req: true, why: 'Required: the aircraft record shows a helicopter with wheel-type landing gear (' + doc.num + ' Area ' + area.roman + ' note)' } : { req: false, why: 'Required in addition only if the applicant supplies a helicopter with wheel-type landing gear (' + doc.num + ' Area ' + area.roman + ' note)' + (profile.gear === 'skids' ? '; the aircraft record shows skids' : '; set Landing gear on the aircraft record to decide automatically') }; });
       if (nrOn) {
         (nr.groups || []).forEach((g) => addGroup(g, nr.note));
         (nr.must || []).filter(fitsC).forEach((l) => { grp[l] = { req: true, why: 'Required by ' + nr.note }; });
@@ -230,7 +241,11 @@
           else reason = 'Required by the Additional Rating Task Table (held: ' + profile.held + ')';
         }
         if (grp[task.letter] && !(task.classes && isAirplane && !task.classes.includes(cls))) { const g = grp[task.letter]; req = g.req; reason = g.why; alt = g.alt && g.alt.length ? g.alt : null; }
-        if (req && (profile.purpose === 'retest' || profile.purpose === 'continuation') && profile.retestTasks && profile.retestTasks.length) {
+        if (req && (profile.purpose === 'retest' || profile.purpose === 'continuation') && Array.isArray(profile.creditAreas)) {
+          const cont = profile.purpose === 'continuation';
+          if (profile.creditAreas.includes(area.roman)) { req = false; reason = cont ? 'Area completed satisfactorily before the discontinuance (credit per the Letter of Discontinuance)' : 'Area of Operation passed on the previous attempt (14 CFR 61.43(f) credit; examiner may re-evaluate any task)'; }
+          else reason = cont ? 'Area not completed when the test was discontinued; every required task in it is tested' : 'Area of Operation not passed on the previous attempt; every required task in it is tested (14 CFR 61.43(f))';
+        } else if (req && (profile.purpose === 'retest' || profile.purpose === 'continuation') && profile.retestTasks && profile.retestTasks.length) {
           const cont = profile.purpose === 'continuation';
           if (!profile.retestTasks.includes(taskKey(area, task))) { req = false; reason = cont ? 'Completed satisfactorily before the discontinuance (credit per the Letter of Discontinuance)' : 'Passed on the previous attempt (examiner may re-evaluate any task)'; }
           else reason = cont ? 'Not yet completed when the test was discontinued' : 'Failed or not completed on the previous attempt';
@@ -447,6 +462,12 @@
     const push = (id, quoteKey, cite, url, status, evidence) => rows.push({ id, quoteKey, cite, url, status, evidence });
     const stdUrl = doc.url;
 
+    if (!req.length) push('no_tasks', null, '14 CFR 61.43(a)(1)', 'https://www.ecfr.gov/current/title-14/chapter-I/subchapter-D/part-61/section-61.43', 'gap', 'No required tasks were found for this profile. Check the purpose, certificate, class and rating held before relying on this plan.');
+    if ((profile.purpose === 'retest' || profile.purpose === 'continuation') && profile.retestOf) {
+      const dd = daysBetween(profile.retestDate, ctx.testDate || localDay());
+      if (dd != null && dd > 60) push('retest_60', null, '14 CFR 61.43(f)', 'https://www.ecfr.gov/current/title-14/chapter-I/subchapter-D/part-61/section-61.43', 'review', 'This test is ' + dd + ' days after the previous attempt (' + profile.retestDate + '). Credit for passed areas applies only within 60 days of the Notice of Disapproval or Letter of Discontinuance. Confirm the credit still applies, or plan a full test.');
+      if (profile.retestStandard && profile.retestStandard !== doc.id) push('retest_std', null, doc.num, stdUrl, 'review', 'The previous attempt used a different standard (' + profile.retestStandard + '). Confirm which tasks and areas carry credit.');
+    }
     push('cfr_61_43', null, '14 CFR 61.43(a)(1)', 'https://www.ecfr.gov/current/title-14/chapter-I/subchapter-D/part-61/section-61.43', missing.length ? 'gap' : 'met',
       missing.length ? missing.length + ' required task(s) not in the plan: ' + missing.map((t) => t.key).join(', ') : 'All ' + req.length + ' required tasks from ' + doc.num + ' are in the plan.');
     push('poa_all', isACS ? 'acs_poa' : 'o895d_ms_i', isACS ? doc.num + ', Introduction' : 'FAA Order 8000.95E', isACS ? stdUrl : null, missing.length ? 'gap' : 'met',
@@ -614,6 +635,6 @@
     ].join('\n'),
   };
 
-  root.SPE = { KT_FOR_CERT, ktForPlan, docPrefix, AP_FLAGS, appendixFor, KT_CATALOG, ktTests, ktCode, ktValidUntil, ktExpected, ktCheck, ruleSet, elementClasses, elementApplies, CLASS_LABEL, CERT_LABEL, PURPOSE_LABEL, HELD_OPTIONS, resolveStandard, requiredTasks, selectElements, elementCodes, taskKey,
+  root.SPE = { creditFromAttempt, daysBetween, localDay, KT_FOR_CERT, ktForPlan, docPrefix, AP_FLAGS, appendixFor, KT_CATALOG, ktTests, ktCode, ktValidUntil, ktExpected, ktCheck, ruleSet, elementClasses, elementApplies, CLASS_LABEL, CERT_LABEL, PURPOSE_LABEL, HELD_OPTIONS, resolveStandard, requiredTasks, selectElements, elementCodes, taskKey,
     missionsFor, scenarioProfile, cfiMatrix, TRIGGERS, triggersFor, triggerCovers, scenarioCoverage, questionFor, complianceChecks, DEFAULT_BRIEFINGS, categoryOfClass, similarity };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,3 @@
+User-agent: *
+Disallow: /app/
+Sitemap: https://smartpoa.flitelinetech.com/sitemap.xml

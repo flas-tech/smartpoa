@@ -15,11 +15,21 @@ Deno.serve(async (req) => {
   const h = cors(req.headers.get("origin"));
   if (req.method === "OPTIONS") return new Response("ok", { headers: h });
   const auth = req.headers.get("authorization") ?? "";
-  const user = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
-  const { data: isOwner, error: oErr } = await user.rpc("is_platform_owner");
-  if (oErr || isOwner !== true) return new Response(JSON.stringify({ error: "Platform owner with MFA required" }), { status: 403, headers: h });
-  const { data: who } = await user.auth.getUser();
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+  // Two ways in: the weekly schedule (x-cron-key matches the vault secret) or the platform owner with MFA.
+  let who: { user?: { id: string } } | null = null;
+  const cronKey = req.headers.get("x-cron-key") ?? "";
+  let scheduled = false;
+  if (cronKey) {
+    const { data: want } = await admin.rpc("app_secret", { p_name: "source_watch_key" });
+    scheduled = !!want && cronKey.length === String(want).length && cronKey === String(want);
+    if (!scheduled) return new Response(JSON.stringify({ error: "not authorized" }), { status: 403, headers: h });
+  } else {
+    const user = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
+    const { data: isOwner, error: oErr } = await user.rpc("is_platform_owner");
+    if (oErr || isOwner !== true) return new Response(JSON.stringify({ error: "Platform owner with MFA required" }), { status: 403, headers: h });
+    who = (await user.auth.getUser()).data;
+  }
   const { data: docs } = await admin.from("standards_docs").select("id,doc_number,source_url,sha256,kind").in("kind", ["ACS", "PTS"]);
   const results: unknown[] = [];
   // Also look at the FAA ACS index page for document numbers we do not track yet.
@@ -35,11 +45,20 @@ Deno.serve(async (req) => {
     try {
       const r = await fetch(d.source_url, { headers: { "User-Agent": "smartPOA source check" } });
       const buf = await r.arrayBuffer();
+      const head = new TextDecoder().decode(new Uint8Array(buf.slice(0, 5)));
+      const ctype = r.headers.get("content-type") ?? "";
+      // An error page, a redirect to HTML or a truncated file is not a new edition: record it and do not raise an alarm.
+      if (r.status !== 200 || head !== "%PDF-" || buf.byteLength < 20000) {
+        await admin.from("source_checks").insert({ doc_id: d.id, url: d.source_url, http_status: r.status, sha256: null, changed: false, checked_by: who?.user?.id ?? null,
+          detail: { ignored: "not a PDF or not available", bytes: buf.byteLength, content_type: ctype, scheduled } });
+        results.push({ id: d.id, status: r.status, changed: false, ignored: true });
+        continue;
+      }
       const sha = hex(await crypto.subtle.digest("SHA-256", buf));
       const changed = !!d.sha256 && sha !== d.sha256;
       await admin.from("source_checks").insert({ doc_id: d.id, url: d.source_url, http_status: r.status, sha256: sha, changed, checked_by: who?.user?.id ?? null,
-        detail: { bytes: buf.byteLength, last_modified: r.headers.get("last-modified") } });
-      if (changed) await admin.from("standards_docs").update({ status: "pending_review", notes: "FAA file changed " + new Date().toISOString().slice(0, 10) + "; review before use." }).eq("id", d.id);
+        detail: { bytes: buf.byteLength, last_modified: r.headers.get("last-modified"), scheduled } });
+      if (changed) await admin.from("standards_docs").update({ status: "pending_review", notes: "FAA file changed " + new Date().toISOString().slice(0, 10) + "; review, then accept the new version or update the standard." }).eq("id", d.id);
       results.push({ id: d.id, status: r.status, changed });
     } catch (e) { results.push({ id: d.id, error: String(e) }); }
   }

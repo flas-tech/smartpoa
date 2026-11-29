@@ -1,4 +1,4 @@
-/* smartPOA updates: checks version.json for a newer release (on start, when the app comes back to the
+/* smartPOA updates: checks v.json (full notes in version.json) for a newer release (on start, when the app comes back to the
    foreground, and every 5 minutes), applies it automatically when nothing is being edited, and shows a
    What's new window once after each update. Works on phones and home-screen installs, which have no reload button. */
 (function () {
@@ -50,10 +50,15 @@
     if (canApply()) apply(pending); else banner(pending);
   }
 
+  // The frequent check reads a tiny v.json; the full release notes load only for What's new.
+  async function fetchVer() {
+    try { const r = await fetch('v.json?t=' + Date.now(), { cache: 'no-store' }); if (r.ok) return r.json(); } catch (_) { /* fall back */ }
+    return fetchInfo();
+  }
   async function check() {
     try {
-      info = await fetchInfo();
-      if (info.version && cmp(info.version, CUR) > 0) { pending = info.version; maybeApply(); }
+      const v = await fetchVer(); if (v.releases) info = v;
+      if (v.version && cmp(v.version, CUR) > 0) { pending = v.version; info = null; maybeApply(); }
       else sessionStorage.removeItem(TRY_KEY);
     } catch (_) { /* offline or temporary error: try again later */ }
   }
@@ -96,6 +101,9 @@
   }
 
   new MutationObserver(() => { bindLink(); if (!shownWn) setTimeout(maybeShowWhatsNew, 600); }).observe(document.getElementById('app'), { childList: true });
+
+  // Service worker: keeps the app files on the device so the app still opens on a weak signal.
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js?v=' + encodeURIComponent(CUR)).catch(() => {});
 
   check();
   setInterval(() => { if (document.visibilityState === 'visible') check(); }, 5 * 60 * 1000);

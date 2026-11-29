@@ -11,7 +11,9 @@
   async function flushQueue() {
     const qq = queue(); const ids = Object.keys(qq); if (!ids.length || !navigator.onLine) return;
     for (const id of ids) {
-      try { await q(sb.from('debriefs').update(qq[id]).eq('id', id)); const n = queue(); delete n[id]; localStorage.setItem(QKEY, JSON.stringify(n)); } catch (e) { if (/locked/i.test(e.message)) { const n = queue(); delete n[id]; localStorage.setItem(QKEY, JSON.stringify(n)); } }
+      const ent = qq[id]; const me = S.ctx && S.ctx.user_id; if (ent && ent.u && ent.u !== me) continue; // another person's changes on a shared device
+      try { await q(sb.from('debriefs').update(ent && ent.p ? ent.p : ent).eq('id', id)); const n = queue(); delete n[id]; localStorage.setItem(QKEY, JSON.stringify(n)); }
+      catch (e) { if (/locked|signed only/i.test(e.message)) { const n = queue(); delete n[id]; localStorage.setItem(QKEY, JSON.stringify(n)); toast('Some grades saved on this device could not be uploaded because the debrief was already signed. The signed record is unchanged.', true); } }
     }
   }
   window.addEventListener('online', flushQueue);
@@ -31,7 +33,7 @@
       try { d = await q(sb.from('debriefs').insert({ org_id: p.org_id, poa_id: p.id, applicant_id: p.applicant_id, examiner_id: S.ctx.user_id, entry_mode: params.get('paper') ? 'paper' : 'tablet', test_date: p.test_date || today(), results: {} }).select().single()); }
       catch (e) { d = (await q(sb.from('debriefs').select('*').eq('poa_id', poaId).limit(1)))[0]; if (!d) throw e; }
     }
-    const pending = queue()[d.id]; if (pending) Object.assign(d, pending);
+    const pq = queue()[d.id]; const pending = pq && (pq.u ? (pq.u === S.ctx.user_id ? pq.p : null) : pq); if (pending) Object.assign(d, pending);
     const locked = d.status === 'signed' || !can('org_admin', 'examiner');
     const tasks = E.requiredTasks(doc, p.test_profile, { pinned: Object.keys((p.content && p.content.tasks) || {}).filter((k) => p.content.tasks[k].included) }).filter((t) => p.content.tasks[t.key] && p.content.tasks[t.key].included);
     d.results = d.results || {};
@@ -44,7 +46,7 @@
       const st = qs('#dbSave', c); if (st) st.textContent = 'Saving…';
       saveT = setTimeout(async () => {
         const patch = { results: d.results, outcome: d.outcome || null, unsat_codes: unsat(), remarks: d.remarks || null, oral_minutes: d.oral_minutes ?? null, flight_hours: d.flight_hours ?? null, flight_minutes: d.flight_minutes ?? null, ground_start: d.ground_start || null, flight_start: d.flight_start || null, ground_end: d.ground_end || null, flight_end: d.flight_end || null, hobbs_start: d.hobbs_start ?? null, hobbs_end: d.hobbs_end ?? null, test_date: d.test_date || null, entry_mode: d.entry_mode };
-        const qq = queue(); qq[d.id] = patch; localStorage.setItem(QKEY, JSON.stringify(qq));
+        const qq = queue(); qq[d.id] = { u: S.ctx.user_id, p: patch }; localStorage.setItem(QKEY, JSON.stringify(qq));
         if (!navigator.onLine) { if (qs('#dbSave', c)) qs('#dbSave', c).textContent = 'Offline — saved on this device'; return; }
         try { await q(sb.from('debriefs').update(patch).eq('id', d.id)); const n = queue(); delete n[d.id]; localStorage.setItem(QKEY, JSON.stringify(n)); if (qs('#dbSave', c)) qs('#dbSave', c).textContent = 'Saved ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
         catch (e) { if (qs('#dbSave', c)) qs('#dbSave', c).textContent = 'Saved on this device; will retry'; }
@@ -113,7 +115,7 @@
           <details class="db-more" data-k="${ok}" ${openK.has(ok) ? 'open' : ''}><summary>Scenario and questions</summary>${detail(t, ct, 'ground')}</details></div>`; }
       const r = d.results[t.key] || {}; 
           const codes = (ct.elements || []);
-          return `<div class="db-task" data-k="${t.key}"><div class="task-row"><span class="tl">${t.key}</span><div class="tt"><div class="sm strong">${esc(t.task.title)}</div><div class="xs muted">${esc({ oral: 'Oral', flight: 'Flight', both: 'Oral and flight' }[ct.method] || '')} · ${codes.length} element(s)</div></div>
+          return `<div class="db-task" data-k="${t.key}" data-p="${portion}"><div class="task-row"><span class="tl">${t.key}</span><div class="tt"><div class="sm strong">${esc(t.task.title)}</div><div class="xs muted">${esc({ oral: 'Oral', flight: 'Flight', both: 'Oral and flight' }[ct.method] || '')} · ${codes.length} element(s)</div></div>
             <div class="grade" role="group" aria-label="Grade">${['S', 'U', 'NT'].map((x) => `<button type="button" class="g-${x} ${r.grade === x ? 'on' : ''}" data-g="${x}" ${locked ? 'disabled' : ''}>${x === 'NT' ? 'Not tested' : x === 'S' ? 'Sat' : 'Unsat'}</button>`).join('')}</div></div>
             ${r.grade === 'U' ? `<div class="xs muted" style="margin:.4rem 0 .2rem">Tap the element(s) that were not met (these go on the Notice of Disapproval):</div><div class="chips">${codes.map((x) => `<button type="button" class="chip ${(r.codes || []).includes(x) ? 'on' : ''}" data-c="${esc(x)}" title="${esc(elText[x] || '')}" ${locked ? 'disabled' : ''}>${esc(x)}</button>`).join('')}</div>` : ''}
             <details class="db-more" data-k="${t.key}" ${openK.has(t.key) ? 'open' : ''}><summary>Standards, elements and questions</summary>${detail(t, ct, portion)}</details>
@@ -123,11 +125,12 @@
       tasks.forEach((t) => { const cs = E.elementCodes(doc, t.area, t.task); t.task.elements.forEach((e, i) => { elText[cs[i]] = e.text; }); });
       const byArea = []; tasks.forEach((t) => { let a = byArea.find((x) => x.area === t.area); if (!a) byArea.push(a = { area: t.area, list: [] }); a.list.push(t); });
       const g = graded();
-      c.innerHTML = head('Checkride debrief', `${esc(p.title)} · ${esc(doc.num)}${app ? ' · ' + esc(app.first_name + ' ' + app.last_name) : ''}`,
-        `<a class="btn ghost" href="#/poa/${p.id}">Plan of action</a><a class="btn ghost" href="#/print/sheet/${p.id}">Paper grade sheet</a>${d.status === 'signed' ? `<a class="btn ghost" href="#/print/result/${p.id}">Print result</a>` : ''}`) +
-        (d.status === 'signed' ? `<div class="banner ok">Signed ${fmtDT(d.signed_at)}. Fingerprint <span class="mono">${esc((d.signed_hash || '').slice(0, 20))}…</span>. This record is locked.</div>` : '') +
+      const ttl = app && p.title.startsWith(app.last_name + ' — ') ? p.title.slice(app.last_name.length + 3) : p.title;
+      c.innerHTML = head('Checkride debrief', `${app ? esc(app.first_name + ' ' + app.last_name) + ' · ' : ''}${esc(ttl)} · ${esc(doc.num)}`,
+        `<button type="button" class="btn ghost" id="hcBtn" aria-pressed="${document.body.classList.contains('hc')}">${document.body.classList.contains('hc') ? 'Normal contrast' : 'High contrast'}</button><a class="btn ghost" href="#/poa/${p.id}">Plan of action</a><a class="btn ghost" href="#/print/sheet/${p.id}">Paper grade sheet</a>${d.status === 'signed' ? `<a class="btn ghost" href="#/print/result/${p.id}">Print result</a>` : ''}`) +
+        (d.status === 'signed' ? `<div class="banner ok">Signed ${fmtDT(d.signed_at)}. Fingerprint <span class="mono">${esc((d.signed_hash || '').slice(0, 20))}…</span>. This record is locked.</div><div id="dmsCard"></div>` : '') +
         `<div class="card"><div class="form-grid3"><label>Entry mode<select id="mode" ${locked ? 'disabled' : ''}><option value="tablet" ${d.entry_mode === 'tablet' ? 'selected' : ''}>Tablet (live)</option><option value="paper" ${d.entry_mode === 'paper' ? 'selected' : ''}>Transcribed from paper</option></select></label>
-          <label>Test date<input type="date" id="tdate" value="${esc(d.test_date)}" ${locked ? 'disabled' : ''}></label><div><div class="xs muted" style="margin-bottom:.3rem">Progress</div><div class="meter"><i style="width:${tasks.length ? Math.round(100 * g / tasks.length) : 0}%"></i></div><div class="xs">${g} of ${tasks.length} tasks graded</div></div></div>
+          <label>Test date<input type="date" id="tdate" value="${esc(d.test_date)}" ${locked ? 'disabled' : ''}></label><div><div class="xs muted" style="margin-bottom:.3rem">Progress</div><div class="meter"><i id="dbMeter" style="width:${tasks.length ? Math.round(100 * g / tasks.length) : 0}%"></i></div><div class="xs" id="dbProg">${g} of ${tasks.length} tasks graded</div></div></div>
           <div class="db-time">
             ${['g', 'f'].map((w) => { const st = w === 'g' ? d.ground_start : d.flight_start, en = w === 'g' ? d.ground_end : d.flight_end; const run = st && !en;
               return `<div class="timer${run ? ' running' : ''}" id="tm${w}"><span class="xs muted">${w === 'g' ? 'Ground' : 'Flight'}</span> <span class="rec" aria-hidden="true"></span><b class="mono" id="t${w}">${clock(st, en)}</b>
@@ -156,9 +159,25 @@
         ${locked ? '' : '<div class="btn-row" style="justify-content:flex-end"><button class="btn" id="sign">Sign and lock</button></div>'}</div>`;
       bind();
     };
+    // A grade tap redraws only that task, so the page does not jump and other open sections stay as they are.
+    const bindTask = (el) => {
+      const k = el.dataset.k; const r = d.results[k] = d.results[k] || {};
+      qsa('details.db-more', el).forEach((dt) => dt.addEventListener('toggle', () => { dt.open ? openK.add(dt.dataset.k) : openK.delete(dt.dataset.k); }));
+      qsa('[data-g]', el).forEach((b) => b.onclick = () => {
+        r.grade = r.grade === b.dataset.g ? null : b.dataset.g; if (r.grade !== 'U') r.codes = []; save();
+        const t = tasks.find((x) => x.key === k); const w = document.createElement('div'); w.innerHTML = taskCard(t, el.dataset.p); const nu = w.firstElementChild; el.replaceWith(nu); bindTask(nu);
+        const g = graded(); const m = qs('#dbMeter', c); if (m) m.style.width = (tasks.length ? Math.round(100 * g / tasks.length) : 0) + '%'; const pg = qs('#dbProg', c); if (pg) pg.textContent = g + ' of ' + tasks.length + ' tasks graded';
+        const g2 = qs('[data-g="' + b.dataset.g + '"]', nu); if (g2) g2.focus();
+      });
+      qsa('[data-c]', el).forEach((b) => b.onclick = () => { const s = new Set(r.codes || []); s.has(b.dataset.c) ? s.delete(b.dataset.c) : s.add(b.dataset.c); r.codes = Array.from(s); b.classList.toggle('on'); save(); });
+      const n = qs('.note', el); if (n) n.oninput = () => { r.note = n.value; save(); };
+    };
     const bind = () => {
+      if (d.status === 'signed' && A.dmsCard) A.dmsCard(qs('#dmsCard', c), { d, p, app, doc, tasks });
+      const hcb = qs('#hcBtn', c); if (hcb) hcb.onclick = () => { const on = !document.body.classList.contains('hc'); document.body.classList.toggle('hc', on); localStorage.setItem('spoa_hc', on ? '1' : ''); hcb.textContent = on ? 'Normal contrast' : 'High contrast'; hcb.setAttribute('aria-pressed', String(on)); };
+      keepAwake();
       qsa('details.db-brief', c).forEach((dt) => dt.addEventListener('toggle', () => { dt.open ? openS.add(dt.dataset.s) : openS.delete(dt.dataset.s); }));
-      qsa('details.db-more', c).forEach((dt) => dt.addEventListener('toggle', () => { dt.open ? openK.add(dt.dataset.k) : openK.delete(dt.dataset.k); const b = qs('#dbExp', c); if (b) b.textContent = openK.size >= tasks.length ? 'Collapse all' : 'Expand all'; }));
+      qsa('.db-ref details.db-more', c).forEach((dt) => dt.addEventListener('toggle', () => { dt.open ? openK.add(dt.dataset.k) : openK.delete(dt.dataset.k); const b = qs('#dbExp', c); if (b) b.textContent = openK.size >= tasks.length ? 'Collapse all' : 'Expand all'; }));
       const ex = qs('#dbExp', c); if (ex) ex.onclick = () => { const all = openK.size < tasks.length; tasks.forEach((t) => { [t.key, 'g:' + t.key].forEach((k) => all ? openK.add(k) : openK.delete(k)); }); const y = window.scrollY; render(); window.scrollTo(0, y); };
       if (locked) return;
       qs('#mode', c).onchange = (e) => { d.entry_mode = e.target.value; save(); };
@@ -179,12 +198,7 @@
         d.flight_start = new Date().toISOString(); d.flight_end = null; rer(); };
       const stopF = () => { d.flight_end = new Date().toISOString(); if (hobbs() == null) setFlight(mins(d.flight_start, d.flight_end)); rer(); };
       [['#sg', startG], ['#xg', stopG], ['#sf', startF], ['#xf', stopF]].forEach(([id, fn]) => { const b = qs(id, c); if (b) b.onclick = fn; });
-      qsa('.db-task', c).forEach((el) => {
-        const k = el.dataset.k; const r = d.results[k] = d.results[k] || {};
-        qsa('[data-g]', el).forEach((b) => b.onclick = () => { r.grade = r.grade === b.dataset.g ? null : b.dataset.g; if (r.grade !== 'U') r.codes = []; save(); const y = window.scrollY; render(); window.scrollTo(0, y); });
-        qsa('[data-c]', el).forEach((b) => b.onclick = () => { const s = new Set(r.codes || []); s.has(b.dataset.c) ? s.delete(b.dataset.c) : s.add(b.dataset.c); r.codes = Array.from(s); b.classList.toggle('on'); save(); });
-        const n = qs('.note', el); if (n) n.oninput = () => { r.note = n.value; save(); };
-      });
+      qsa('.db-task', c).forEach(bindTask);
       qsa('input[name=oc]', c).forEach((r) => r.onchange = () => { d.outcome = r.value; save(); const y = window.scrollY; render(); window.scrollTo(0, y); });
       qs('#rem', c).oninput = (e) => { d.remarks = e.target.value; save(); };
       qs('#sign', c).onclick = async (e) => {
@@ -202,6 +216,15 @@
         } catch (_) {}
       };
     };
+    // Tablet use: hide the menu, keep the screen on while a timer runs, and warn before leaving with a running timer or unsaved changes.
+    document.body.classList.add('db-mode');
+    let wl = null;
+    const running = () => (d.ground_start && !d.ground_end) || (d.flight_start && !d.flight_end);
+    async function keepAwake() { try { if (!locked && running() && 'wakeLock' in navigator && !wl) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); } else if (wl && !running()) { await wl.release(); wl = null; } } catch (_) { wl = null; } }
+    const onVis = () => { if (document.visibilityState === 'visible') keepAwake(); }; document.addEventListener('visibilitychange', onVis);
+    S.leave = () => { if (locked) return null; if (running()) return 'A ' + (d.flight_start && !d.flight_end ? 'flight' : 'ground') + ' timer is still running. Leave the debrief anyway? The timer keeps counting and you can stop it when you return.';
+      if (queue()[d.id]) return 'Some changes have not reached the server yet. They are kept on this device and will upload when you are back online. Leave anyway?'; return null; };
+    S.onLeave = () => { document.removeEventListener('visibilitychange', onVis); if (wl) { wl.release().catch(() => {}); wl = null; } };
     render();
     const tick = setInterval(() => { const a = qs('#tg', c), b = qs('#tf', c); if (!a || !document.body.contains(a)) { clearInterval(tick); return; } a.textContent = clock(d.ground_start, d.ground_end); b.textContent = clock(d.flight_start, d.flight_end); }, 1000);
   }
@@ -247,7 +270,7 @@
       qsa('[data-st]', c).forEach((b) => b.onclick = () => { st.ft = b.dataset.st; qs('#ft', c).value = st.ft; st.shown = 50; render(); });
     };
     const rowHtml = (r) => `<tr data-row="${r.id}"><td class="mono xs">${esc(r.element_code || '')}<div class="muted">${esc((docOf(r.standard_id) || {}).num || '')}</div><div class="muted">${esc(TYPE[typeOf(r)] || '')}</div></td>
-      <td class="sm">${esc(r.prompt)}${r.expected ? `<div class="xs muted" style="margin-top:.25rem"><b>Expected:</b> ${esc(r.expected)}</div>` : ''}${r.refs ? `<div class="xs muted"><b>References:</b> ${esc(r.refs)}</div>` : ''}${r.source === 'ai_draft' ? '<span class="pill warn" style="margin-top:.3rem">AI draft' + (r.status === 'approved' ? ', reviewed' : ' — examiner review') + '</span>' : ''}</td>
+      <td class="sm">${esc(r.prompt)}${r.expected ? `<div class="xs muted" style="margin-top:.25rem"><b>Expected:</b> ${esc(r.expected)}</div>` : ''}${r.refs ? `<div class="xs muted"><b>References:</b> ${esc(r.refs)}</div>` : ''}${r.source === 'ai_draft' ? (r.status === 'approved' ? '<span class="pill info" style="margin-top:.3rem">AI-written, approved by an examiner in your organization</span>' : '<span class="pill warn" style="margin-top:.3rem">AI draft, needs examiner review</span>') : ''}</td>
       <td><span class="pill ${r.status === 'approved' ? 'ok' : r.status === 'retired' ? '' : 'warn'}">${r.status === 'draft' ? 'Draft' : r.status === 'approved' ? 'Approved' : 'Retired'}</span></td>
       <td>${ed ? `<div class="btn-row" style="flex-wrap:nowrap">${r.status !== 'approved' ? `<button class="btn ghost sm" data-ap="${r.id}">Approve</button>` : ''}<button class="btn ghost sm" data-ed="${r.id}">Edit</button>${r.status !== 'retired' ? `<button class="btn ghost sm" data-rt="${r.id}">Retire</button>` : ''}</div>` : ''}</td></tr>`;
     const setStatus = async (ids, status, b) => {
@@ -397,15 +420,16 @@
     const ei = (me && me.examiner_info) || {};
     const { data: lf } = await sb.auth.mfa.listFactors();
     c.innerHTML = head('My profile', esc((S.ctx.profile || {}).email || '')) +
-      `<div class="grid2"><div class="card"><h2>Name</h2><form id="pf"><label>Full name<input name="n" value="${esc((S.ctx.profile || {}).full_name)}" required></label><button class="btn sm">Save</button></form></div>
+      `<div class="grid2"><div class="card"><h2>Name</h2><label>Sign-in email<input value="${esc((S.ctx.profile || {}).email || '')}" readonly aria-readonly="true"></label><p class="xs muted" style="margin-top:-.4rem">Your email comes from your sign-in account. Ask the platform owner to change it.</p><form id="pf"><label>Full name<input name="n" value="${esc((S.ctx.profile || {}).full_name)}" required></label><button class="btn sm">Save</button></form></div>
       <div class="card"><h2>Security</h2><p class="sm">Authenticator app: ${(lf.totp || []).filter((f) => f.status === 'verified').length ? '<span class="pill ok">Enabled</span>' : '<span class="pill bad">Not set</span>'}</p>
-      <form id="pw"><label>New password<input name="p" type="password" minlength="12" autocomplete="new-password" required></label><button class="btn ghost sm">Change password</button></form></div></div>
+      <form id="pw"><label>New password<input name="p" type="password" minlength="12" autocomplete="new-password" required></label><button class="btn ghost sm" type="submit">Change password</button></form></div></div>
       ${org() && A.can('examiner') ? `<div class="card"><h2>Examiner information (${esc(org().name)})</h2><p class="xs muted">Shown on printed plans and proof forms.</p><form id="ef"><div class="form-grid">
         <label>Designation<select name="kind">${['DPE', 'Aircrew Program Designee (APD)', 'Training Center Evaluator (TCE)', 'Check airman', 'Flight school chief / assistant chief', 'Instructor (mock checkride)'].map((x) => `<option ${ei.kind === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
         <label>Designee / certificate number (optional)<input name="num" value="${esc(ei.num)}"></label><label>Managing FSDO / office<input name="fsdo" value="${esc(ei.fsdo)}"></label><label>Managing specialist<input name="ms" value="${esc(ei.ms)}"></label>
         <label class="full">Authorized functions / limits<input name="auth" value="${esc(ei.auth)}" placeholder="e.g. Private, Commercial, Instrument ASEL/AMEL"></label></div><button class="btn sm">Save examiner information</button></form></div>` : ''}`;
+    if (A.pwTools) A.pwTools(qs('#pw', c));
     qs('#pf', c).onsubmit = async (e) => { e.preventDefault(); try { await act(qs('button', e.target), () => rpc('update_my_profile', { p_full_name: e.target.n.value.trim() }), 'Saved'); S.ctx.profile = Object.assign(S.ctx.profile || {}, { full_name: e.target.n.value.trim() }); } catch (_) {} };
-    qs('#pw', c).onsubmit = async (e) => { e.preventDefault(); try { await act(qs('button', e.target), async () => { const { error } = await sb.auth.updateUser({ password: e.target.p.value }); if (error) throw error; }, 'Password changed'); e.target.reset(); } catch (_) {} };
+    qs('#pw', c).onsubmit = async (e) => { e.preventDefault(); try { await act(qs('button[type=submit]', e.target), async () => { const { error } = await sb.auth.updateUser({ password: e.target.p.value }); if (error) throw error; }, 'Password changed'); e.target.reset(); } catch (_) {} };
     const ef = qs('#ef', c); if (ef) ef.onsubmit = async (e) => { e.preventDefault(); const f = e.target; try { await act(qs('button', f), () => rpc('set_examiner_info', { p_org: S.orgId, p_info: { kind: f.kind.value, num: f.num.value.trim(), fsdo: f.fsdo.value.trim(), ms: f.ms.value.trim(), auth: f.auth.value.trim() } }), 'Saved'); } catch (_) {} };
   }
 
@@ -435,7 +459,7 @@
     const rows = await q(sb.from('audit_log').select('*').eq('org_id', S.orgId).order('id', { ascending: false }).limit(300));
     const mem = await rpc('org_members_list', { p_org: S.orgId }); const mn = Object.fromEntries((mem || []).map((m) => [m.user_id, m.full_name || m.email]));
     c.innerHTML = head('Audit trail', 'Every change to records is written to a hash-chained log. The most recent 300 entries are shown.') +
-      `<div class="card flush"><div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Record</th><th>Hash</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="xs">${fmtDT(r.at)}</td><td class="sm">${esc(mn[r.actor] || (r.actor ? r.actor.slice(0, 8) : 'system'))}</td><td class="sm">${esc(r.action)}</td><td class="sm">${esc(r.entity)} <span class="mono xs muted">${esc((r.entity_id || '').slice(0, 8))}</span></td><td class="mono xs muted">${esc(r.hash.slice(0, 12))}…</td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">No entries.</div></td></tr>'}</tbody></table></div></div>`;
+      `<div class="card flush"><div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Record</th><th>Hash</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="xs">${fmtDT(r.at)}</td><td class="sm">${esc(mn[r.actor] || (r.actor ? r.actor.slice(0, 8) : 'system'))}</td><td class="sm">${esc(r.action)}</td><td class="sm">${esc(r.entity)} <span class="mono xs muted">${esc((r.entity_id || '').slice(0, 8))}</span>${r.detail && Array.isArray(r.detail.changed) && r.detail.changed.length ? `<div class="xs muted">Changed: ${esc(r.detail.changed.filter((k) => k !== 'updated_at').join(', '))}${Array.isArray(r.detail.content_parts) && r.detail.content_parts.length ? ` (content: ${esc(r.detail.content_parts.join(', '))})` : ''}</div>` : ''}${r.detail && r.detail.by_owner ? '<div class="xs muted">By platform owner</div>' : ''}</td><td class="mono xs muted">${esc(r.hash.slice(0, 12))}…</td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">No entries.</div></td></tr>'}</tbody></table></div></div>`;
   }
 
   // ---------- platform (owner) ----------
@@ -472,6 +496,7 @@
     qs('#ownInv', c).onclick = () => modal(`<h2>Invite platform owner</h2><form id="f"><label>Email<input name="e" type="email" required></label><div class="btn-row" style="justify-content:flex-end"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Create invitation</button></div></form><div id="out"></div>`, (bg) => {
       qs('#f', bg).onsubmit = async (e) => { e.preventDefault(); try { const tok = await act(qs('button:not([data-close])', e.target), () => rpc('create_invitation', { p_org: null, p_email: e.target.e.value.trim(), p_roles: null })); qs('#f', bg).style.display = 'none'; showLink(bg, tok, e.target.e.value, '72 hours'); } catch (_) {} };
     });
+    if (A.platformExtras) A.platformExtras(c);
   }
 
   A.addRoute(/^\/debrief\/([\w-]+)$/, viewDebrief);

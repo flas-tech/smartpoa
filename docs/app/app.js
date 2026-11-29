@@ -5,6 +5,8 @@
   const E = window.SPE;
   const sb = window.supabase.createClient(C.url, C.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
   const $app = document.getElementById('app');
+  // A one-time reset link from Flite Line arrives as /app/?reset=1#access_token=...&type=recovery.
+  const RECOVERY = (() => { const h = new URLSearchParams(location.hash.replace(/^#/, '')); if (h.get('type') === 'recovery' && h.get('access_token')) { const t = { access_token: h.get('access_token'), refresh_token: h.get('refresh_token') }; history.replaceState(null, '', location.pathname + '#/login'); sessionStorage.setItem('spoa_reset', '1'); return t; } return null; })();
   const S = { ctx: null, orgId: localStorage.getItem('spoa_org') || null, std: null, regs: null, docsDb: null, lastCheck: null };
   window.SPOA = { sb, S };
 
@@ -12,7 +14,7 @@
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const qs = (s, r) => (r || document).querySelector(s);
   const qsa = (s, r) => Array.from((r || document).querySelectorAll(s));
-  const today = () => new Date().toISOString().slice(0, 10);
+  const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
   const fmtDate = (d) => d ? new Date(String(d).length === 10 ? d + 'T12:00:00' : d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
   const fmtDT = (d) => d ? new Date(d).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
@@ -38,7 +40,7 @@
   const can = (...r) => roles().some((x) => r.includes(x));
   const isOwner = () => S.ctx && (S.ctx.platform_roles || []).includes('owner');
   const LOGO = '<svg viewBox="0 0 40 40" aria-hidden="true"><rect x="2" y="2" width="36" height="36" rx="9" fill="#0f6b66"/><path d="M11 27 L20 10 L29 27" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.5 21 H25.5" stroke="#6fd1c5" stroke-width="3" stroke-linecap="round"/><circle cx="20" cy="31" r="2" fill="#6fd1c5"/></svg>';
-  const brand = (sub) => `<a class="brand" href="#/home">${LOGO}<div><div class="brand-name">smart<b>POA</b></div><div class="brand-sub">${esc(sub || 'Checkride plan of action')}</div></div></a>`;
+  const brand = (sub, href) => `<a class="brand" href="${href || '#/home'}">${LOGO}<div><div class="brand-name">smart<b>POA</b></div><div class="brand-sub">${esc(sub || 'Checkride plan of action')}</div></div></a>`;
   const I = {
     home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
     poa: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7"/>',
@@ -74,14 +76,16 @@
   const stdDoc = (id) => (S.std || []).find((d) => d.id === id);
 
   // ---------- auth ----------
-  function authCard(inner) { $app.innerHTML = `<div class="auth"><div class="auth-card">${brand('Secure sign-in')}${inner}</div></div>`; }
+  function authCard(inner) { $app.innerHTML = `<main class="auth" id="content"><div class="auth-card">${brand('Secure sign-in', '../')}${inner}</div></main>`; }
   function viewLogin(msg) {
     authCard(`<h1>Sign in</h1><p class="muted sm" style="margin-top:0">Accounts are created by invitation. Authenticator-app verification is required.</p>
       ${msg ? `<div class="okmsg">${esc(msg)}</div>` : ''}<div id="err"></div>
       <form id="f"><label>Email<input name="email" type="email" autocomplete="username" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
       <button class="btn" type="submit" style="width:100%">Continue</button></form>
-      <div class="auth-foot">Have an invitation? Open the link you were sent.<br>Forgot your password? Ask your organization administrator for a new invitation.<br><a href="../">About smartPOA</a></div>`);
+      <div class="auth-foot">Have an invitation? Open the link you were sent.<br><a href="#" id="help">Forgot your password or lost your authenticator?</a><br><a href="../">About smartPOA</a> · <a href="../privacy.html">Privacy</a> · <a href="../terms.html">Terms</a></div>`);
+    pwTools(qs('#f'));
+    qs('#help').onclick = (e) => { e.preventDefault(); helpForm('password'); };
     qs('#f').addEventListener('submit', async (e) => {
       e.preventDefault(); const f = e.target; const b = qs('button', f); busy(b, true, 'Signing in…');
       const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
@@ -110,9 +114,11 @@
       <form id="f"><label>Email<input value="${esc(info.email)}" readonly autocomplete="username"></label>
       <label>Create a password<input name="p1" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
       <label>Confirm password<input name="p2" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
-      <p class="xs muted" style="margin-top:-.4rem">At least 12 characters with letters and numbers. Next you will set up an authenticator app.</p>
+      <ul class="pw-rules xs" id="pwr"><li data-r="len">At least 12 characters</li><li data-r="let">Contains a letter</li><li data-r="num">Contains a number</li><li data-r="match">Both entries match</li></ul>
+      <p class="xs muted" style="margin-top:-.2rem">Next you will set up an authenticator app.</p>
       <button class="btn" type="submit" style="width:100%">Create account</button></form>
       <div class="auth-foot">Already have an account? <a href="#/login">Sign in</a> and the invitation will be applied.</div>`);
+    pwTools(qs('#f'), true);
     qs('#f').addEventListener('submit', async (e) => {
       e.preventDefault(); const f = e.target; const err = qs('#err'); err.innerHTML = '';
       if (f.p1.value !== f.p2.value) { err.innerHTML = '<div class="err">Passwords do not match.</div>'; return; }
@@ -134,11 +140,14 @@
     if (error) { authCard(`<h1>Two-factor setup</h1><div class="err">${esc(error.message)}</div><button class="btn" id="out">Sign out</button>`); qs('#out').onclick = signOut; return; }
     authCard(`<h1>Set up two-factor sign-in</h1><p class="sm" style="margin-top:0">Scan this code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password or Authy).</p>
       <div class="qr"><img alt="QR code for authenticator app" src="${esc(data.totp.qr_code)}"></div>
-      <details class="sm"><summary>Can't scan? Enter this key instead</summary><div class="secret">${esc(data.totp.secret)}</div></details>
+      <div class="enroll-alt"><p class="sm" style="margin:.2rem 0">Setting up on this device? Open the authenticator directly or copy the key.</p>
+      <div class="btn-row"><a class="btn ghost" href="${esc(data.totp.uri)}">Open in authenticator app</a><button class="btn ghost" type="button" id="cpk">Copy setup key</button></div>
+      <details class="sm"><summary>Show the setup key</summary><div class="secret">${esc(data.totp.secret)}</div></details></div>
       <div id="err" style="margin-top:.8rem"></div>
       <form id="f"><label>6-digit code<input name="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
       <button class="btn" type="submit" style="width:100%">Verify and continue</button></form><div class="auth-foot"><a href="#" id="out">Sign out</a></div>`);
     qs('#out').onclick = (e) => { e.preventDefault(); signOut(); };
+    qs('#cpk').onclick = async () => { try { await navigator.clipboard.writeText(data.totp.secret); toast('Setup key copied. Paste it into your authenticator app.'); } catch (_) { toast('Copy failed. Use Show the setup key instead.', true); } };
     qs('#f').addEventListener('submit', async (e) => {
       e.preventDefault(); const b = qs('button', e.target); busy(b, true, 'Verifying…');
       const { error: er } = await sb.auth.mfa.challengeAndVerify({ factorId: data.id, code: e.target.code.value.trim() });
@@ -150,8 +159,9 @@
   async function viewVerify(factor) {
     authCard(`<h1>Verify it's you</h1><p class="sm muted" style="margin-top:0">Enter the 6-digit code from your authenticator app.</p><div id="err"></div>
       <form id="f"><label>Code<input name="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus></label>
-      <button class="btn" type="submit" style="width:100%">Verify</button></form><div class="auth-foot"><a href="#" id="out">Sign out</a></div>`);
+      <button class="btn" type="submit" style="width:100%">Verify</button></form><div class="auth-foot"><a href="#" id="lost">Lost your phone or authenticator?</a> · <a href="#" id="out">Sign out</a></div>`);
     qs('#out').onclick = (e) => { e.preventDefault(); signOut(); };
+    qs('#lost').onclick = (e) => { e.preventDefault(); helpForm('two_factor'); };
     qs('#f').addEventListener('submit', async (e) => {
       e.preventDefault(); const b = qs('button', e.target); busy(b, true, 'Verifying…');
       const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: factor.id, code: e.target.code.value.trim() });
@@ -160,9 +170,57 @@
       route();
     });
   }
-  async function signOut() { await sb.auth.signOut(); S.ctx = null; location.hash = '#/login'; route(); }
+  async function signOut() {
+    const pend = Object.keys(JSON.parse(localStorage.getItem('spoa_dbq') || '{}')).length;
+    if (pend && !(await confirmBox('Unsaved debrief changes', pend + ' debrief change(s) on this device have not reached the server yet. Signing out removes them from this device. Connect to the internet first to keep them.', 'Sign out anyway'))) return;
+    ['spoa_dbq', 'spoa_org'].forEach((k) => localStorage.removeItem(k)); sessionStorage.removeItem('spoa_reset');
+    await sb.auth.signOut(); S.ctx = null; location.hash = '#/login'; route();
+  }
+  // Show/hide buttons on password fields, and live rule checks when creating a password.
+  function pwTools(f, rules) {
+    qsa('input[type=password]', f).forEach((inp) => {
+      const w = document.createElement('span'); w.className = 'pw-wrap'; inp.parentNode.insertBefore(w, inp); w.appendChild(inp);
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'pw-eye'; b.textContent = 'Show'; b.setAttribute('aria-label', 'Show password');
+      b.onclick = () => { const sh = inp.type === 'password'; inp.type = sh ? 'text' : 'password'; b.textContent = sh ? 'Hide' : 'Show'; b.setAttribute('aria-label', sh ? 'Hide password' : 'Show password'); };
+      w.appendChild(b);
+    });
+    if (!rules) return;
+    const chk = () => { const a = f.p1.value, c = f.p2.value; const r = { len: a.length >= 12 && a.length <= 128, let: /[A-Za-z]/.test(a), num: /[0-9]/.test(a), match: !!a && a === c };
+      qsa('#pwr li', f).forEach((li) => li.classList.toggle('ok', !!r[li.dataset.r])); };
+    f.p1.addEventListener('input', chk); f.p2.addEventListener('input', chk); chk();
+  }
+  // Sign-in help and invitation requests go to Flite Line's help inbox.
+  function helpForm(kind) {
+    const T = { access: 'Request an invitation', password: 'Sign-in help', two_factor: 'Lost authenticator' };
+    modal(`<h2>${T[kind] || 'Contact Flite Line'}</h2><p class="sm muted">Flite Line will reply by email. For your security, a password reset or a new authenticator is set up by Flite Line after confirming who you are.</p>
+      <form id="hf"><label>What do you need<select name="kind"><option value="password">I forgot my password</option><option value="two_factor">I lost my phone or authenticator</option><option value="access">I need an invitation</option><option value="other">Something else</option></select></label>
+      <label>Your name<input name="name" maxlength="120"></label><label>Email used for smartPOA<input name="email" type="email" required maxlength="200"></label>
+      <label>Details (optional)<textarea name="message" maxlength="2000" rows="3"></textarea></label><input name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+      <div class="btn-row" style="justify-content:flex-end"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn" type="submit">Send</button></div></form>`, (bg, close) => {
+      const f = qs('#hf', bg); f.kind.value = kind;
+      f.onsubmit = async (e) => { e.preventDefault(); const b = qs('button[type=submit]', f); busy(b, true, 'Sending…');
+        try { const r = await fetch(C.url + '/functions/v1/help-request', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: C.key }, body: JSON.stringify({ kind: f.kind.value, name: f.name.value, email: f.email.value, message: f.message.value, website: f.website.value }) });
+          const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'Could not send'); close(); toast('Sent. Flite Line will reply by email.'); }
+        catch (ex) { busy(b, false); toast(ex.message, true); } };
+    });
+  }
+  async function viewSetPassword() {
+    authCard(`<h1>Choose a new password</h1><p class="sm muted" style="margin-top:0">Your reset link was accepted.</p><div id="err"></div>
+      <form id="f"><label>New password<input name="p1" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+      <label>Confirm password<input name="p2" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+      <ul class="pw-rules xs" id="pwr"><li data-r="len">At least 12 characters</li><li data-r="let">Contains a letter</li><li data-r="num">Contains a number</li><li data-r="match">Both entries match</li></ul>
+      <button class="btn" type="submit" style="width:100%">Save password</button></form>`);
+    pwTools(qs('#f'), true);
+    qs('#f').addEventListener('submit', async (e) => { e.preventDefault(); const f = e.target; const a = f.p1.value;
+      if (a !== f.p2.value || a.length < 12 || !/[A-Za-z]/.test(a) || !/[0-9]/.test(a)) { qs('#err').innerHTML = '<div class="err">Check the password rules.</div>'; return; }
+      const b = qs('button[type=submit]', f); busy(b, true, 'Saving…');
+      const { error } = await sb.auth.updateUser({ password: a }); busy(b, false);
+      if (error) { qs('#err').innerHTML = `<div class="err">${esc(error.message)}</div>`; return; }
+      sessionStorage.removeItem('spoa_reset'); toast('Password changed'); route(); });
+  }
 
   async function ensureAuth() {
+    if (RECOVERY && !ensureAuth.r) { ensureAuth.r = true; try { await sb.auth.setSession(RECOVERY); } catch (_) { /* expired link */ } }
     const { data: { session } } = await sb.auth.getSession();
     if (!session) { viewLogin(); return false; }
     const { data: aal } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
@@ -172,6 +230,7 @@
       if (v) viewVerify(v); else viewEnroll();
       return false;
     }
+    if (sessionStorage.getItem('spoa_reset')) { viewSetPassword(); return false; }
     const tok = sessionStorage.getItem('spoa_invite');
     if (tok) { sessionStorage.removeItem('spoa_invite'); try { await rpc('accept_invitation', { p_token: tok }); toast('Invitation accepted'); } catch (e) { toast(friendly(e), true); } }
     S.ctx = await rpc('my_context');
@@ -183,6 +242,7 @@
 
   // ---------- layout ----------
   function shell(active, inner) {
+    S.page = active;
     const o = org();
     const nav = [];
     nav.push(['home', 'Dashboard', 'home']);
@@ -200,20 +260,24 @@
     const admin = [];
     if (o && can('org_admin')) admin.push(['members', 'Members & roles', 'users']);
     if (o && can('org_admin')) admin.push(['org-settings', 'Organization settings', 'gear']);
+    if (o && can('org_admin')) admin.push(['org-plan', 'Plan and export', 'book']);
     if (o && can('org_admin', 'auditor')) admin.push(['audit', 'Audit trail', 'shield']);
     admin.push(['settings', 'My profile', 'gear']);
+    admin.push(['help', 'How-to guides', 'q']);
     if (isOwner()) admin.push(['platform', 'Platform', 'shield']);
     if (isOwner()) admin.push(['feedback', 'Feedback inbox', 'chat']);
+    if (isOwner()) admin.push(['help-inbox', 'Help requests', 'chat']);
     const link = (n) => `<a class="nav-item ${active === n[0] || (active === 'orgsettings' && n[0] === 'org-settings') ? 'active' : ''}" href="#/${n[0]}">${icon(n[2])}<span>${n[1]}</span>${n[0] === 'data-review' ? '<span class="nav-badge" id="flagBadge" hidden></span>' : n[0] === 'feedback' ? '<span class="nav-badge" id="fbBadge" hidden></span>' : ''}</a>`;
     const orgs = S.ctx.orgs || [];
-    $app.innerHTML = `<div class="layout"><aside class="sidebar" id="side">${brand('Flite Line Technologies')}
+    $app.innerHTML = `<a class="skip-link" href="#" id="skipLink">Skip to content</a><div class="layout"><aside class="sidebar" id="side" aria-label="Main menu">${brand('Flite Line Technologies')}
       ${orgs.length ? `<label class="org-switch">Organization<select id="orgSel">${orgs.map((x) => `<option value="${x.id}" ${x.id === S.orgId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
       <nav class="nav">${nav.map(link).join('')}<div class="nav-sec">Administration</div>${admin.map(link).join('')}</nav>
       <div class="side-foot">${o ? esc(roles().map((r) => ROLE_LABEL[r]).join(' · ')) + '<br>' : ''}<a href="#" id="signout">Sign out</a> · <a href="#" id="wnLink">What's new</a> · v${esc(C.version)}</div></aside>
       <div class="main"><div class="topbar"><button class="menu-btn" id="menuBtn" aria-label="Menu">☰</button><span class="sm strong">${esc(o ? o.name : 'smartPOA')}</span><span class="who">${esc((S.ctx.profile && (S.ctx.profile.full_name || S.ctx.profile.email)) || '')}</span><button class="btn ghost sm fb-btn" id="fbBtn" type="button">${icon('chat')}<span>Feedback</span></button></div>
-      <div class="content" id="content">${inner || '<div class="loading">Loading…</div>'}</div></div></div>`;
+      ${roBanner()}<main class="content" id="content" tabindex="-1">${inner || '<div class="loading">Loading…</div>'}</main></div></div>`;
     const sel = qs('#orgSel'); if (sel) sel.onchange = () => { S.orgId = sel.value; localStorage.setItem('spoa_org', S.orgId); go('#/home'); };
     qs('#signout').onclick = (e) => { e.preventDefault(); signOut(); };
+    qs('#skipLink').onclick = (e) => { e.preventDefault(); const m = qs('#content'); if (m) m.focus(); };
     qs('#menuBtn').onclick = () => qs('#side').classList.toggle('open');
     qs('#fbBtn').onclick = () => window.SPOA.openFeedback && window.SPOA.openFeedback();
     if (isOwner()) sb.from('feedback').select('id', { count: 'exact', head: true }).eq('status', 'new').then(({ count }) => { const b = qs('#fbBadge'); if (b && count) { b.textContent = count; b.hidden = false; } });
@@ -221,7 +285,13 @@
     document.addEventListener('click', (e) => { const sd = qs('#side'); if (sd && sd.classList.contains('open') && !sd.contains(e.target) && e.target.id !== 'menuBtn') sd.classList.remove('open'); }, { once: true });
     return qs('#content');
   }
-  const head = (title, sub, actions) => `<div class="page-head"><div><h1>${title}</h1>${sub ? `<p class="sub">${sub}</p>` : ''}</div>${actions ? `<div class="btn-row">${actions}</div>` : ''}</div>`;
+  const head = (title, sub, actions) => { const hp = (window.SPOA.HELP || {})[S.page]; return `<div class="page-head"><div><h1>${title}</h1>${sub ? `<p class="sub">${sub}</p>` : ''}</div>${actions ? `<div class="btn-row">${actions}</div>` : ''}</div>${hp ? `<details class="help-how"><summary>How this page works</summary>${hp}<p class="xs muted"><a href="#/help">All how-to guides</a></p></details>` : ''}`; };
+  function roBanner() {
+    const o = org(); if (!o) return '';
+    if (o.status === 'read_only' || ['read_only', 'canceled'].includes(o.plan_status)) return '<div class="ro-banner" role="status"><b>Read-only.</b> You can view, print and export every record. New plans, AI drafting and new members are paused. Contact Flite Line to restore full access.</div>';
+    if (o.plan_status === 'past_due') return '<div class="ro-banner" role="status">Payment is past due. Records stay available; new plans may pause if it is not resolved.</div>';
+    return '';
+  }
   function modal(html, onMount) {
     const bg = document.createElement('div'); bg.className = 'modal-bg'; bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
     document.body.appendChild(bg);
@@ -248,10 +318,10 @@
     const [apps, poas, dbs] = await Promise.all([
       q(sb.from('applicants').select('id,first_name,last_name,created_at').eq('org_id', oid).eq('archived', false).order('created_at', { ascending: false }).limit(6)),
       showPoa ? q(sb.from('poas').select('id,title,status,purpose,test_date,test_profile,applicant_id,updated_at').eq('org_id', oid).order('updated_at', { ascending: false }).limit(50)) : [],
-      showPoa ? q(sb.from('debriefs').select('id,outcome,status,test_date').eq('org_id', oid)) : [],
+      showPoa ? q(sb.from('debriefs').select('id,outcome,status,test_date,examiner_id,dms_reported_at,poa_id').eq('org_id', oid)) : [],
     ]);
     const signed = dbs.filter((d) => d.status === 'signed');
-    const pass = signed.filter((d) => d.outcome === 'pass').length;
+    const pass = signed.filter((d) => d.outcome === 'pass').length; const fail = signed.filter((d) => d.outcome === 'fail').length;
     const upcoming = poas.filter((p) => p.status === 'final' && p.test_date && p.test_date >= today()).sort((a, b) => a.test_date.localeCompare(b.test_date));
     const drafts = poas.filter((p) => p.status === 'draft');
     c.innerHTML = head('Dashboard', esc(org().name), showPoa && can('org_admin', 'examiner') ? '<a class="btn" href="#/poa/new">New plan of action</a>' : '<a class="btn" href="#/applicants">Applicants</a>') +
@@ -259,11 +329,12 @@
         <div class="kpi"><div class="kpi-label">Upcoming tests</div><div class="kpi-value">${upcoming.length}</div><div class="kpi-note">Finalized plans with a future date</div></div>
         <div class="kpi"><div class="kpi-label">Draft plans</div><div class="kpi-value">${drafts.length}</div><div class="kpi-note">Not yet finalized</div></div>
         <div class="kpi"><div class="kpi-label">Signed results</div><div class="kpi-value">${signed.length}</div><div class="kpi-note">All time</div></div>
-        <div class="kpi"><div class="kpi-label">Pass rate</div><div class="kpi-value">${signed.length ? Math.round(100 * pass / signed.length) + '%' : '—'}</div><div class="kpi-note">${pass} pass of ${signed.length}</div></div></div>` : '') +
+        <div class="kpi"><div class="kpi-label">Pass rate</div><div class="kpi-value">${pass + fail ? Math.round(100 * pass / (pass + fail)) + '%' : '—'}</div><div class="kpi-note">${pass} pass · ${fail} disapproval. Excludes discontinued</div></div></div>` : '') +
       `<div class="grid2">${showPoa ? `<div class="card"><div class="card-head"><h2>Upcoming</h2><a class="sm" href="#/poas">All plans</a></div>${upcoming.length ? `<table class="t">${upcoming.slice(0, 6).map((p) => `<tr class="click" data-h="#/poa/${p.id}"><td>${esc(p.title)}</td><td class="sm muted">${fmtDate(p.test_date)}</td></tr>`).join('')}</table>` : '<div class="empty sm">No finalized plans scheduled.</div>'}</div>
         <div class="card"><div class="card-head"><h2>Drafts in progress</h2></div>${drafts.length ? `<table class="t">${drafts.slice(0, 6).map((p) => `<tr class="click" data-h="#/poa/${p.id}"><td>${esc(p.title)}</td><td class="sm muted">${fmtDT(p.updated_at)}</td></tr>`).join('')}</table>` : '<div class="empty sm">No drafts.</div>'}</div>` : ''}
         <div class="card"><div class="card-head"><h2>Recent applicants</h2><a class="sm" href="#/applicants">All applicants</a></div>${apps.length ? `<table class="t">${apps.map((a) => `<tr class="click" data-h="#/applicant/${a.id}"><td>${esc(a.last_name)}, ${esc(a.first_name)}</td><td class="sm muted">${fmtDate(a.created_at)}</td></tr>`).join('')}</table>` : '<div class="empty sm"><span class="strong">No applicants yet</span>Add an applicant to start a plan of action.</div>'}</div></div>`;
     bindRows(c);
+    if (window.SPOA.homeExtras) window.SPOA.homeExtras(c, { poas, dbs, apps });
   }
   function bindRows(root) { qsa('tr[data-h]', root).forEach((tr) => tr.addEventListener('click', () => go(tr.dataset.h))); }
 
@@ -395,7 +466,7 @@
   // Remove an applicant and everything recorded for them. Org admins only; typed-name confirmation.
   function deleteApplicant(a, n) {
     const nm = (a.first_name + ' ' + a.last_name).trim();
-    modal(`<h2>Delete ${esc(nm)}?</h2><p class="sm">This permanently removes the applicant and ${n.crs} checkride(s), ${n.poas} plan(s) of action including finalized ones, ${n.dbs} result(s) and ${n.docs} document(s). Use it for records created by mistake or for test data. The audit log keeps a record that the rows were deleted.</p>
+    modal(`<h2>Delete ${esc(nm)}?</h2><p class="sm">This permanently removes the applicant and ${n.crs} checkride(s), ${n.poas} plan(s) of action ${n.dbs} result(s) and ${n.docs} document(s). Use it only for records created by mistake or for test data. Applicants with a finalized plan or a signed debrief cannot be deleted; those records are kept. The audit log keeps a record that the rows were deleted.</p>
       <label class="sm">Type the applicant's name to confirm<input id="cf" autocomplete="off" placeholder="${esc(nm)}"></label>
       <div class="btn-row" style="justify-content:flex-end"><button class="btn ghost" data-close>Cancel</button><button class="btn danger" id="ok" disabled>Delete permanently</button></div>`, (bg, close) => {
       const cf = qs('#cf', bg); const ok = qs('#ok', bg);
@@ -403,10 +474,10 @@
       ok.onclick = async () => {
         try {
           await act(ok, async () => {
-            const docs = await q(sb.from('documents').select('storage_path').eq('applicant_id', a.id));
-            const paths = docs.map((d) => d.storage_path).filter(Boolean);
-            if (paths.length) { const { error } = await sb.storage.from('records').remove(paths); if (error) throw error; }
-            await rpc('delete_applicant', { p_id: a.id });
+            // Database first: it refuses if any finalized plan or signed debrief exists. Files go only after it succeeds.
+            const r = await rpc('delete_applicant', { p_id: a.id });
+            const paths = ((r && r.paths) || []).filter(Boolean);
+            if (paths.length) { const { error } = await sb.storage.from('records').remove(paths); if (error) console.warn('file cleanup', error); }
           }, 'Applicant deleted');
           close(); go('#/applicants');
         } catch (_) {}
@@ -457,11 +528,12 @@
       a = a || {};
       modal(`<h2>${a.id ? 'Edit aircraft' : 'Add aircraft'}</h2><form id="f"><div class="form-grid"><label>Registration<input name="tail" required value="${esc(a.tail)}" placeholder="N12345"></label><label>Make / model<input name="make_model" required value="${esc(a.make_model)}" placeholder="Cessna 172S"></label>
         <label>Class<select name="class">${['ASEL', 'AMEL', 'ASES', 'AMES', 'RH', 'RG'].map((x) => `<option value="${x}" ${a.class === x ? 'selected' : ''}>${x} — ${E.CLASS_LABEL[x]}</option>`).join('')}</select></label><label>Type designator (if type rating)<input name="type_designator" value="${esc(a.type_designator)}" placeholder="CE-525"></label>
-        <label class="full">Type certificate holder<input name="tc_holder" value="${esc(a.tc_holder)}"></label><label class="full">Equipment / notes<textarea name="notes">${esc(a.notes)}</textarea></label></div>
+        <label>Landing gear<select name="gear">${[['', 'Not recorded'], ['fixed', 'Fixed (wheels)'], ['retractable', 'Retractable'], ['floats', 'Floats'], ['amphibian', 'Amphibian'], ['skids', 'Skids (helicopter)'], ['wheels', 'Wheels (helicopter)']].map(([v, l]) => `<option value="${v}" ${((a.equipment || {}).gear || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Type certificate holder<input name="tc_holder" value="${esc(a.tc_holder)}"></label><label class="full">Equipment / notes<textarea name="notes">${esc(a.notes)}</textarea></label></div>
         <div class="btn-row" style="justify-content:flex-end">${a.id && can('org_admin') ? '<button type="button" class="btn danger" id="arch">Archive</button>' : ''}<button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" type="submit">Save</button></div></form>`, (bg, close) => {
         qs('#f', bg).addEventListener('submit', async (e) => {
           e.preventDefault(); const f = e.target;
-          const row = { tail: f.tail.value.trim().toUpperCase(), make_model: f.make_model.value.trim(), class: f.class.value, category: E.categoryOfClass(f.class.value), type_designator: f.type_designator.value.trim() || null, tc_holder: f.tc_holder.value.trim() || null, notes: f.notes.value.trim() || null };
+          const row = { tail: f.tail.value.trim().toUpperCase(), make_model: f.make_model.value.trim(), class: f.class.value, category: E.categoryOfClass(f.class.value), type_designator: f.type_designator.value.trim() || null, tc_holder: f.tc_holder.value.trim() || null, notes: f.notes.value.trim() || null, equipment: Object.assign({}, a.equipment || {}, { gear: f.gear.value || null }) };
           try { await act(qs('button[type=submit]', f), () => a.id ? q(sb.from('aircraft').update(row).eq('id', a.id)) : q(sb.from('aircraft').insert(Object.assign(row, { org_id: S.orgId }))), 'Saved'); close(); route(); } catch (_) {}
         });
         const ar = qs('#arch', bg); if (ar) ar.onclick = async () => { try { await act(ar, () => q(sb.from('aircraft').update({ archived: true }).eq('id', a.id)), 'Archived'); close(); route(); } catch (_) {} };
@@ -507,7 +579,7 @@
     if (!can('org_admin', 'examiner')) { c.innerHTML = '<div class="banner warn">Only examiners and administrators can create plans of action.</div>'; return; }
     await loadStd();
     const [apps, acs, prior, openCrs] = await Promise.all([q(sb.from('applicants').select('id,first_name,last_name,cert_held,ftn,knowledge_test,school,recommending_instructor,instructor_cert_number,iacra_app_id').eq('org_id', S.orgId).eq('archived', false).order('last_name')), q(sb.from('aircraft').select('*').eq('org_id', S.orgId).eq('archived', false).order('tail')),
-      q(sb.from('debriefs').select('id,poa_id,applicant_id,results,outcome,test_date').eq('org_id', S.orgId).in('outcome', ['fail', 'discontinued']).eq('status', 'signed')),
+      q(sb.from('debriefs').select('id,poa_id,applicant_id,results,outcome,test_date,poas(standard_id,test_profile,content)').eq('org_id', S.orgId).in('outcome', ['fail', 'discontinued']).eq('status', 'signed').order('test_date', { ascending: false })),
       q(sb.from('checkrides').select('*').eq('org_id', S.orgId).is('poa_id', null).order('scheduled_at', { ascending: false, nullsFirst: true }))]);
     const crId = params.get('checkride');
     const cr = crId ? (openCrs.find((x) => x.id === crId) || await q(sb.from('checkrides').select('*').eq('id', crId).single())) : null;
@@ -525,17 +597,20 @@
       <label id="heldL" style="display:none"><span id="heldT">Rating already held (for the Additional Rating Task Table)</span><select name="held"></select></label>
       <label id="typeL" style="display:none">Type designator<input name="typeDesignator" placeholder="e.g. CE-525S"></label>
       <label id="atpL" class="check" style="display:none;margin-top:1.6rem"><input type="checkbox" name="atpCert"> ATP certificate is also being issued on this test</label>
-      <label id="retL" class="full" style="display:none">Previous attempt (tasks failed or not completed are carried forward)<select name="retest"><option value="">Select a disapproval or discontinuance…</option>${prior.map((d) => `<option value="${d.id}" data-app="${d.applicant_id}">${fmtDate(d.test_date)} — ${d.outcome}</option>`).join('')}</select></label>
+      <label id="retL" class="full" style="display:none">Previous attempt (an Area of Operation is credited only if every planned task in it was graded satisfactory)<select name="retest"><option value="">Select a disapproval or discontinuance…</option>${prior.map((d) => `<option value="${d.id}" data-app="${d.applicant_id}">${fmtDate(d.test_date)} — ${d.outcome}</option>`).join('')}</select></label>
       <label>Aircraft<select name="aircraft"><option value="">Select…</option>${acs.map((a) => `<option value="${a.id}" data-cls="${esc(a.class)}" data-type="${esc(a.type_designator || '')}">${esc(a.tail)} — ${esc(a.make_model)} (${esc(a.class)})</option>`).join('')}</select></label>
       <label>Planned test date<input type="date" name="test_date"></label>
       <label class="full">Location<input name="location" placeholder="e.g. KPBI, Atlantic Aviation"></label></div>
       <div id="res" class="banner info" style="margin-top:.4rem"></div><div id="ktRes" class="banner" style="margin-top:.4rem;display:none"></div>
       <div class="btn-row" style="justify-content:flex-end"><a class="btn ghost" href="#/poas">Cancel</a><button class="btn" type="submit">Create plan</button></div></form></div>`;
     const f = qs('#f', c);
+    // Aircraft and checkride records may store the class in words; only accept a value the list offers.
+    function setCls(v) { const m = { 'single-engine land': 'ASEL', 'multiengine land': 'AMEL', 'multi-engine land': 'AMEL', 'single-engine sea': 'ASES', 'multiengine sea': 'AMES', 'multi-engine sea': 'AMES', helicopter: 'RH', gyroplane: 'RG' };
+      const x = String(v || '').trim(); const c = m[x.toLowerCase()] || x.toUpperCase(); if (![...f.cls.options].some((o) => o.value === c)) return false; f.cls.value = c; return true; }
     if (cr) {
       const pu = window.SPOA.CR.PURPOSE_OF[cr.test_type]; if (pu) f.purpose.value = pu;
       if (cr.grade_sought) f.cert.value = cr.grade_sought; else if (/instrument/i.test(cr.test_type || '')) f.cert.value = 'instrument';
-      if (cr.class) f.cls.value = cr.class;
+      if (cr.class) setCls(cr.class);
       if (cr.scheduled_at) f.test_date.value = cr.scheduled_at.slice(0, 10);
       if (cr.departure_airport) f.location.value = cr.departure_airport;
       const tailOpt = Array.from(f.aircraft.options).find((o) => cr.tail_number && o.textContent.toUpperCase().startsWith(cr.tail_number.toUpperCase())); if (tailOpt) f.aircraft.value = tailOpt.value;
@@ -578,9 +653,16 @@
       qs('#typeL', c).style.display = p === 'type_rating' || f.cert.value === 'atp' ? '' : 'none';
       qs('#atpL', c).style.display = p === 'type_rating' ? '' : 'none';
       qs('#retL', c).style.display = p === 'retest' || p === 'continuation' ? '' : 'none';
+      if (p === 'retest' || p === 'continuation') { // only earlier attempts by this applicant for this certificate level
+        const keep = f.retest.value; const want = p === 'continuation' ? 'discontinued' : null;
+        const list = prior.filter((d) => d.applicant_id === f.applicant.value && (!d.poas || !d.poas.test_profile || d.poas.test_profile.cert === f.cert.value) && (!want || d.outcome === want));
+        f.retest.innerHTML = `<option value="">${list.length ? 'Select the previous attempt…' : 'No signed disapproval or discontinuance for this applicant and certificate'}</option>` + list.map((d) => `<option value="${d.id}">${fmtDate(d.test_date)} — ${d.outcome === 'fail' ? 'Disapproved' : 'Discontinued'}${d.poas && d.poas.test_profile ? ' · ' + esc(d.poas.test_profile.cls || '') : ''}</option>`).join('');
+        if (list.some((d) => d.id === keep)) f.retest.value = keep;
+      }
       if (p === 'type_rating') f.cert.value = 'atp';
       if (p === 'reinstatement' && f.cert.value !== 'cfii') f.cert.value = 'cfi';
-      const prof = { cert: f.cert.value, cls: f.cls.value, purpose: p, held: f.held.value };
+      const acg = acs.find((a) => a.id === f.aircraft.value);
+      const prof = { cert: f.cert.value, cls: f.cls.value, purpose: p, held: f.held.value, gear: (acg && acg.equipment && acg.equipment.gear) || null };
       const r = E.resolveStandard(S.std, prof);
       if (r.error) { qs('#res', c).className = 'banner bad'; qs('#res', c).textContent = r.error; ktShow(prof, null); return; }
       ktShow(prof, r.doc);
@@ -591,24 +673,31 @@
     ['purpose', 'cert', 'cls', 'held', 'atpCert', 'test_date'].forEach((n) => f[n].addEventListener('change', sync));
     const applyCr = (k) => {
       if (!k) return; const pu = window.SPOA.CR.PURPOSE_OF[k.test_type]; if (pu) f.purpose.value = pu;
-      if (k.grade_sought) f.cert.value = k.grade_sought; else if (/instrument/i.test(k.test_type || '')) f.cert.value = 'instrument'; if (k.class) f.cls.value = k.class;
+      if (k.grade_sought) f.cert.value = k.grade_sought; else if (/instrument/i.test(k.test_type || '')) f.cert.value = 'instrument'; if (k.class) setCls(k.class);
       if (k.scheduled_at) f.test_date.value = k.scheduled_at.slice(0, 10); if (k.departure_airport) f.location.value = k.departure_airport;
       const tailOpt = Array.from(f.aircraft.options).find((o) => k.tail_number && o.textContent.toUpperCase().startsWith(k.tail_number.toUpperCase())); if (tailOpt) f.aircraft.value = tailOpt.value;
     };
     f.applicant.addEventListener('change', () => { fillCr(); applyCr(crOf()); sync(); });
     f.checkride.addEventListener('change', () => { fillCr(); applyCr(crOf()); sync(); });
     fillCr(); if (!cr) applyCr(crOf());
-    f.aircraft.addEventListener('change', () => { const o = f.aircraft.selectedOptions[0]; if (o && o.dataset.cls) { f.cls.value = o.dataset.cls; if (o.dataset.type) f.typeDesignator.value = o.dataset.type; sync(); } });
+    f.aircraft.addEventListener('change', () => { const o = f.aircraft.selectedOptions[0]; if (o && o.dataset.cls && setCls(o.dataset.cls)) { if (o.dataset.type) f.typeDesignator.value = o.dataset.type; sync(); } });
     sync();
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const prof = { cert: f.cert.value, cls: f.cls.value, purpose: f.purpose.value, held: f.purpose.value === 'added_rating' ? f.held.value : null, atpCert: f.purpose.value === 'type_rating' ? f.atpCert.checked : f.cert.value === 'atp', typeDesignator: f.typeDesignator.value.trim() || null };
+      const acg = acs.find((a) => a.id === f.aircraft.value);
+      const prof = { cert: f.cert.value, cls: f.cls.value, purpose: f.purpose.value, held: f.purpose.value === 'added_rating' ? f.held.value : null, atpCert: f.purpose.value === 'type_rating' ? f.atpCert.checked : f.cert.value === 'atp', typeDesignator: f.typeDesignator.value.trim() || null, gear: (acg && acg.equipment && acg.equipment.gear) || null };
       const r = E.resolveStandard(S.std, prof); if (r.error) { toast(r.error, true); return; }
       if (prof.purpose === 'retest' || prof.purpose === 'continuation') {
         const d = prior.find((x) => x.id === f.retest.value);
         if (!d) { toast('Select the previous attempt.', true); return; }
-        prof.retestTasks = Object.entries(d.results || {}).filter(([, v]) => v.grade !== 'S').map(([k]) => k);
-        prof.retestOf = d.id;
+        const pp = d.poas || {}; const pt = (pp.content && pp.content.tasks) || {};
+        const planned = Object.keys(pt).filter((k) => pt[k].included);
+        const cr0 = E.creditFromAttempt({ results: d.results, plannedKeys: planned.length ? planned : Object.keys(d.results || {}), creditAreas: pp.test_profile && pp.test_profile.creditAreas });
+        prof.creditAreas = cr0.creditAreas; prof.retestTasks = cr0.retestTasks;
+        prof.retestOf = d.id; prof.retestDate = d.test_date || null; prof.retestStandard = pp.standard_id || null;
+        if (pp.standard_id && pp.standard_id !== r.doc.id) toast('The previous attempt used a different standard. Review the carried-forward areas.', true);
+        const gap = E.daysBetween(d.test_date, f.test_date.value || today());
+        if (gap != null && gap > 60 && !(await confirmBox('More than 60 days since the previous attempt', 'The previous attempt was ' + gap + ' days before this test date. Credit for passed areas applies only within 60 days (14 CFR 61.43(f)). Continue with credit anyway? You can still test every area.', 'Continue'))) return;
       }
       const app = apps.find((a) => a.id === f.applicant.value); if (!app) { toast('Select an applicant.', true); return; }
       const kp = ktFor(prof, r.doc); const ktl = kp.tests; const aktr = kp.aktr;
@@ -697,13 +786,15 @@
       else a.push(`<a class="btn ghost" href="#/print/proof/${p.id}">Preview proof</a>`);
       if (p.status === 'final' && can('org_admin', 'examiner')) a.push(`<a class="btn" href="#/debrief/${p.id}">Start Test</a>`);
       if (p.status === 'completed' && debrief) a.push(`<a class="btn" href="#/debrief/${p.id}">View result</a>`);
+      if (p.status !== 'draft' && p.status !== 'void' && can('org_admin')) a.push('<button class="btn ghost danger-text" id="voidBtn" type="button">Void plan</button>');
       return a.join('');
     };
     const render = () => {
       const cc = comp();
       c.innerHTML = head(esc(p.title) + ` <span class="pill">v${p.version}</span> ${statusPill(p.status)}`,
         `${esc(doc.num)} · ${esc(E.PURPOSE_LABEL[p.purpose])}${p.test_date ? ' · ' + fmtDate(p.test_date) : ''}${p.location ? ' · ' + esc(p.location) : ''}${app ? ` · <a href="#/applicant/${app.id}">${esc(app.first_name + ' ' + app.last_name)}</a>` : ''}${ac ? ' · ' + esc(ac.tail) : ''}`, headerActions()) +
-        (p.status !== 'draft' ? `<div class="banner ${p.status === 'completed' ? 'ok' : 'info'}">This plan is ${p.status === 'completed' ? 'completed' : 'finalized'} and locked. Fingerprint <span class="mono">${esc((p.content_hash || '').slice(0, 20))}…</span> recorded ${fmtDT(p.finalized_at)}.${p.status === 'final' && can('org_admin', 'examiner') ? ' <a href="#" id="revise">Create a revision</a> to change it; this version stays on record.' : ''}</div>` : '') +
+        (p.status === 'void' ? `<div class="banner warn">This plan was voided ${fmtDT(p.voided_at)}. Reason: ${esc(p.void_reason || 'not recorded')}. It stays on record and cannot be used for a checkride.</div>` : '') +
+        (p.status !== 'draft' && p.status !== 'void' ? `<div class="banner ${p.status === 'completed' ? 'ok' : 'info'}">This plan is ${p.status === 'completed' ? 'completed' : 'finalized'} and locked. Fingerprint <span class="mono">${esc((p.content_hash || '').slice(0, 20))}…</span> recorded ${fmtDT(p.finalized_at)}.${p.status === 'final' && can('org_admin', 'examiner') ? ' <a href="#" id="revise">Create a revision</a> to change it; this version stays on record.' : ''}</div>` : '') +
         (docStatus !== 'current' ? `<div class="banner warn">The FAA source file for ${esc(doc.num)} has changed since this edition was loaded. Review before relying on this plan.</div>` : '') +
         `<div class="steps">${STEPS.map(([k, l], i) => `<button class="step ${step === k ? 'active' : ''}" data-step="${k}"><span class="n">${i + 1}</span>${l}</button>`).join('')}<span style="margin-left:auto" class="xs muted" id="saveState">${editable ? 'Changes save automatically' : ''}</span></div><div id="pane"></div>
         ${editable ? `<div class="sticky-actions"><div class="btn-row"><span class="sm">${cc.ready ? '<span class="pill ok">No compliance gaps</span>' : `<span class="pill bad">${cc.counts.gap || 0} gap(s)</span>`} <span class="pill warn">${cc.counts.review || 0} to review</span></span><span style="flex:1"></span>
@@ -712,6 +803,10 @@
       const pane = qs('#pane', c);
       ({ setup: paneSetup, tasks: paneTasks, scenario: paneScenario, briefings: paneBriefings, questions: paneQuestions, review: paneReview })[step](pane);
       const rv = qs('#revise', c); if (rv) rv.onclick = async (e) => { e.preventDefault(); if (!(await confirmBox('Create a revision?', 'Version ' + p.version + ' stays on record with its fingerprint. A new draft version ' + (p.version + 1) + ' opens for editing.', 'Create revision'))) return; try { await rpc('revise_poa', { p_id: p.id }); toast('Revision created'); route(); } catch (er) { toast(friendly(er), true); } };
+      const vb = qs('#voidBtn', c); if (vb) vb.onclick = () => modal(`<h2>Void this plan?</h2><p class="sm">Finalized plans and signed results are kept as records and cannot be deleted. Voiding marks this plan as not to be used. The plan, its versions and any result stay on record, and the reason is written to the audit trail.</p>
+        <label>Reason<input id="vr" maxlength="300" placeholder="For example: created for the wrong applicant"></label><div class="btn-row" style="justify-content:flex-end"><button class="btn ghost" data-close>Cancel</button><button class="btn danger" id="vok">Void plan</button></div>`, (bg, close) => {
+        qs('#vok', bg).onclick = async () => { const r = qs('#vr', bg).value.trim(); if (r.length < 3) { toast('Give a reason.', true); return; } try { await act(qs('#vok', bg), () => rpc('void_poa', { p_id: p.id, p_reason: r }), 'Plan voided'); close(); route(); } catch (_) {} };
+      });
       const nx = qs('#next', c); if (nx) nx.onclick = () => { const i = STEPS.findIndex((s) => s[0] === step); step = STEPS[Math.min(i + 1, STEPS.length - 1)][0]; render(); window.scrollTo(0, 0); };
       const dl = qs('#del', c); if (dl) dl.onclick = async () => { if (!(await confirmBox('Delete this draft?', 'The draft plan will be removed. Finalized plans cannot be deleted.', 'Delete'))) return; try { await q(sb.from('poas').delete().eq('id', p.id)); toast('Draft deleted'); go('#/poas'); } catch (er) { toast(friendly(er), true); } };
       const fn = qs('#fin', c); if (fn) fn.onclick = async () => {
@@ -726,9 +821,9 @@
     function paneSetup(el) {
       const pr = p.test_profile;
       el.innerHTML = `<div class="grid2"><div class="card"><h2>Test profile</h2><table class="t">
-        ${[['Purpose', E.PURPOSE_LABEL[p.purpose]], ['Certificate', E.CERT_LABEL[pr.cert]], ['Category / class', pr.cls + ' — ' + E.CLASS_LABEL[pr.cls]], pr.held ? ['Rating held', pr.held] : null, pr.typeDesignator ? ['Type designator', pr.typeDesignator] : null, p.purpose === 'type_rating' ? ['ATP certificate on this test', pr.atpCert ? 'Yes' : 'No'] : null, pr.retestTasks ? ['Carried-forward tasks', pr.retestTasks.join(', ') || 'None'] : null].filter(Boolean).map(([k, v]) => `<tr><td class="sm muted" style="width:42%">${k}</td><td class="sm">${esc(v)}</td></tr>`).join('')}
+        ${[['Purpose', E.PURPOSE_LABEL[p.purpose]], ['Certificate', E.CERT_LABEL[pr.cert]], ['Category / class', pr.cls + ' — ' + E.CLASS_LABEL[pr.cls]], pr.held ? ['Rating held', pr.held] : null, pr.typeDesignator ? ['Type designator', pr.typeDesignator] : null, p.purpose === 'type_rating' ? ['ATP certificate on this test', pr.atpCert ? 'Yes' : 'No'] : null, Array.isArray(pr.creditAreas) ? ['Areas credited from the previous attempt', pr.creditAreas.join(', ') || 'None'] : null, pr.retestTasks ? ['Tasks not passed last time', pr.retestTasks.join(', ') || 'None'] : null, pr.retestDate ? ['Previous attempt', fmtDate(pr.retestDate)] : null].filter(Boolean).map(([k, v]) => `<tr><td class="sm muted" style="width:42%">${k}</td><td class="sm">${esc(v)}</td></tr>`).join('')}
         </table><p class="xs muted">The profile decides the governing standard and the required tasks. To change it, create a new plan.</p></div>
-        <div class="card"><h2>Governing standard</h2><p class="sm"><b>${esc(doc.num)}</b> — ${esc(doc.title)}<br>Edition ${esc(doc.edition_date)} · Incorporated by reference in 14 CFR 61.14, effective May 31, 2024</p>
+        <div class="card"><h2>Governing standard</h2><p class="sm"><b>${esc(doc.num)}</b> — ${esc(doc.title)}<br>Edition ${esc(doc.edition_date)} · ${esc((doc.ibr && doc.ibr.text) || 'Check 14 CFR 61.14 for the incorporated edition')}</p>
         <p class="xs muted mono">FAA file SHA-256 ${esc((p.standard_sha256 || '').slice(0, 32))}…</p><p class="sm"><a href="${esc(doc.url)}" target="_blank" rel="noopener">Open the FAA PDF</a></p></div></div>
         ${setupKtCard()}
         <div class="card"><h2>Logistics</h2><div class="form-grid"><label>Title<input id="ti" ${dis} value="${esc(p.title)}"></label><label>Test date<input id="td" type="date" ${dis} value="${esc(p.test_date)}"></label><label class="full">Location<input id="lo" ${dis} value="${esc(p.location)}"></label>
@@ -1165,13 +1260,17 @@
   }
 
   // expose for other modules
-  Object.assign(window.SPOA, { ktEditor, fetchAll, esc, qs, qsa, fmtDate, fmtDT, today, uid, rpc, q, act, busy, toast, friendly, go, org, roles, can, isOwner, shell, head, modal, confirmBox, loadStd, loadDocsDb, stdDoc, bindRows, statusPill, outcomePill, renderDocs, uploadDoc, ROLE_LABEL, ROLE_DESC, noOrg, AKTR_RE, aktrList, route });
+  Object.assign(window.SPOA, { pwTools, ktEditor, fetchAll, esc, qs, qsa, fmtDate, fmtDT, today, uid, rpc, q, act, busy, toast, friendly, go, org, roles, can, isOwner, shell, head, modal, confirmBox, loadStd, loadDocsDb, stdDoc, bindRows, statusPill, outcomePill, renderDocs, uploadDoc, ROLE_LABEL, ROLE_DESC, noOrg, AKTR_RE, aktrList, route });
 
   // ---------- router ----------
   const ROUTES = [];
   window.SPOA.addRoute = (re, fn, opts) => ROUTES.push({ re, fn, opts: opts || {} });
   async function route() {
     const h = location.hash || '#/home';
+    // A view can guard leaving (a running debrief timer or unsaved changes).
+    if (S.leave && S.lastHash && h !== S.lastHash) { const msg = S.leave(); if (msg && !window.confirm(msg)) { history.replaceState(null, '', S.lastHash); return; } }
+    if (S.onLeave) { try { S.onLeave(); } catch (_) {} }
+    S.leave = null; S.onLeave = null; S.lastHash = h; document.body.classList.remove('db-mode');
     const [path, qstr] = h.slice(1).split('?');
     const params = new URLSearchParams(qstr || '');
     let m;
@@ -1196,5 +1295,6 @@
   }
   window.SPOA.route = route;
   window.addEventListener('hashchange', route);
-  window.addEventListener('DOMContentLoaded', () => setTimeout(route, 0));
+  window.addEventListener('beforeunload', (e) => { const msg = S.leave && S.leave(); if (msg) { e.preventDefault(); e.returnValue = msg; return msg; } });
+  window.addEventListener('DOMContentLoaded', () => { if (localStorage.getItem('spoa_hc')) document.body.classList.add('hc'); setTimeout(route, 0); });
 })();
