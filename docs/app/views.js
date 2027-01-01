@@ -36,7 +36,8 @@
     const pq = queue()[d.id]; const pending = pq && (pq.u ? (pq.u === S.ctx.user_id ? pq.p : null) : pq); if (pending) Object.assign(d, pending);
     const locked = d.status === 'signed' || !can('org_admin', 'examiner');
     const tasks = E.requiredTasks(doc, p.test_profile, { pinned: Object.keys((p.content && p.content.tasks) || {}).filter((k) => p.content.tasks[k].included) }).filter((t) => p.content.tasks[t.key] && p.content.tasks[t.key].included);
-    d.results = d.results || {};
+    d.results = d.results || {}; d.checks = d.checks || {};
+    await A.loadBriefReq().catch(() => null);
     if (locked) { const fix = (st, en, m) => en || (st ? new Date(new Date(st).getTime() + (m || 0) * 60000).toISOString() : null);
       d.ground_end = fix(d.ground_start, d.ground_end, d.oral_minutes); d.flight_end = fix(d.flight_start, d.flight_end, d.flight_minutes != null ? d.flight_minutes : Math.round((d.flight_hours || 0) * 60)); }
     let saveT;
@@ -45,7 +46,7 @@
       if (locked) return; clearTimeout(saveT);
       const st = qs('#dbSave', c); if (st) st.textContent = 'Saving…';
       saveT = setTimeout(async () => {
-        const patch = { results: d.results, outcome: d.outcome || null, unsat_codes: unsat(), remarks: d.remarks || null, oral_minutes: d.oral_minutes ?? null, flight_hours: d.flight_hours ?? null, flight_minutes: d.flight_minutes ?? null, ground_start: d.ground_start || null, flight_start: d.flight_start || null, ground_end: d.ground_end || null, flight_end: d.flight_end || null, hobbs_start: d.hobbs_start ?? null, hobbs_end: d.hobbs_end ?? null, test_date: d.test_date || null, entry_mode: d.entry_mode };
+        const patch = { results: d.results, checks: d.checks, outcome: d.outcome || null, unsat_codes: unsat(), remarks: d.remarks || null, oral_minutes: d.oral_minutes ?? null, flight_hours: d.flight_hours ?? null, flight_minutes: d.flight_minutes ?? null, ground_start: d.ground_start || null, flight_start: d.flight_start || null, ground_end: d.ground_end || null, flight_end: d.flight_end || null, hobbs_start: d.hobbs_start ?? null, hobbs_end: d.hobbs_end ?? null, test_date: d.test_date || null, entry_mode: d.entry_mode };
         const qq = queue(); qq[d.id] = { u: S.ctx.user_id, p: patch }; localStorage.setItem(QKEY, JSON.stringify(qq));
         if (!navigator.onLine) { if (qs('#dbSave', c)) qs('#dbSave', c).textContent = 'Offline — saved on this device'; return; }
         try { await q(sb.from('debriefs').update(patch).eq('id', d.id)); const n = queue(); delete n[d.id]; localStorage.setItem(QKEY, JSON.stringify(n)); if (qs('#dbSave', c)) qs('#dbSave', c).textContent = 'Saved ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
@@ -61,7 +62,8 @@
     const hobbs = () => (d.hobbs_start != null && d.hobbs_end != null && +d.hobbs_end >= +d.hobbs_start) ? Math.round((+d.hobbs_end - +d.hobbs_start) * 10) / 10 : null;
     const hobbsNote = () => { const h = hobbs(); if (d.hobbs_start != null && d.hobbs_end != null && h == null) return 'Hobbs end must be at or above Hobbs start.'; return h != null ? 'Hobbs ' + h.toFixed(1) + ' hours = ' + hhmm(Math.round(h * 60)) + ' flight time.' : 'Enter Hobbs start and end to fill flight time automatically.'; };
     const setFlight = (m) => { d.flight_minutes = m; d.flight_hours = m == null ? null : Math.round(m / 6) / 10; };
-    const graded = () => tasks.filter((t) => d.results[t.key] && d.results[t.key].grade).length;
+    const anyCr = () => tasks.some((t) => (d.results[t.key] || {}).credit);
+    const graded = () => tasks.filter((t) => d.results[t.key] && (d.results[t.key].grade || d.results[t.key].credit)).length;
     // Expandable task detail: the quoted standard for what was planned, so the examiner can grade against it.
     const openK = new Set();
     const LEAD = { K: 'Knowledge — the applicant demonstrates understanding of:', R: 'Risk management — the applicant is able to identify, assess, and mitigate risk associated with:', S: 'Skills — the applicant exhibits the skill to:', O: 'Objective — the applicant:' };
@@ -69,6 +71,27 @@
     const apx = E.appendixFor(doc, { profile: p.test_profile, content: p.content || {}, tasks });
     const apxNote = ((p.content || {}).appendix || {}).note || {};
     const apxHtml = (key) => apx.items.filter((it) => (it.tasks || []).includes(key)).map((it) => `<div class="db-sec apx-task"><span class="pill warn">Appendix requirement</span> <b class="sm">${esc(it.head)}</b>${it.text && it.text !== it.head ? `<div class="xs muted">${esc(it.text)}</div>` : ''}<div class="sm"><b>How this will be met:</b> ${apxNote[it.id] ? esc(apxNote[it.id]) : '<span class="muted">No note entered on the plan.</span>'}</div></div>`).join('');
+    // Check-off list for the day of the test. Each check stores its wording, so the signed record stays readable if a checklist changes later.
+    const ckItems = { elig: [], req: [], apx: [] };
+    const eg0 = (p.content || {}).eligibility || {};
+    A.ELIG.forEach(([k, l]) => ckItems.elig.push({ k: 'elig:' + k, l, on: !!eg0[k] }));
+    const br0 = A.briefReqFor(p.test_profile.cert, A.testTypeOf(p));
+    if (br0) [['Endorsement', br0.endorsements], ['Experience', br0.experience]].forEach(([h, l]) => (l || []).forEach((x) => { const t = x.replace(/^- /, '').trim(); if (t) ckItems.req.push({ k: h.slice(0, 3).toLowerCase() + ':' + t, l: t, h }); }));
+    apx.items.forEach((it) => ckItems.apx.push({ k: 'apx:' + it.id, l: it.head, text: it.text, note: apxNote[it.id], tasks: it.tasks, on: !!apx.ack[it.id] }));
+    if (!locked) [].concat(ckItems.elig, ckItems.apx).forEach((x) => { if (x.on && d.checks[x.k] === undefined) d.checks[x.k] = x.l; });
+    // Retest or continuation: tasks graded satisfactory last time may rest on that credit instead of being tested again.
+    if (!locked && p.test_profile.retestOf) {
+      const tp = p.test_profile; let cr = tp.creditTasks ? { creditTasks: tp.creditTasks, creditAreas: tp.creditAreas || [] } : null;
+      if (!cr) { try { const d0 = (await q(sb.from('debriefs').select('id,results,poas(test_profile,content)').eq('id', tp.retestOf).eq('status', 'signed')))[0]; if (d0) cr = A.creditOf(d0); } catch (_) {} }
+      if (cr) tasks.forEach((t) => { if (cr.creditTasks.includes(t.key) || cr.creditAreas.includes(t.area.roman)) (d.results[t.key] = d.results[t.key] || {}).credit = true; });
+    }
+    const onCredit = (k) => { const r = d.results[k] || {}; return !!r.credit && r.grade !== 'S' && r.grade !== 'U'; };
+    const ckBox = (k, l, extra) => `<label class="check sm"><input type="checkbox" data-ck="${esc(k)}" data-l="${esc(l)}" ${d.checks[k] ? 'checked' : ''} ${locked ? 'disabled' : ''}><span>${esc(l)}${extra || ''}</span></label>`;
+    const ckAll = [].concat(ckItems.elig, ckItems.req, ckItems.apx);
+    const ckCount = () => ckAll.filter((x) => d.checks[x.k]).length + ' of ' + ckAll.length + ' checked';
+    const ckHtml = () => { const grp = (h, l) => l.length ? `<h3 class="sm strong" style="margin:.8rem 0 .4rem">${h}</h3>${l.map((x) => ckBox(x.k, x.l, (x.tasks ? ` <span class="pill">${esc(x.tasks.join(', '))}</span>` : '') + (x.text && x.text !== x.l ? `<div class="xs muted">${esc(x.text)}</div>` : '') + (x.note ? `<div class="xs"><b>How this will be met:</b> ${esc(x.note)}</div>` : ''))).join('')}` : '';
+      return grp('Eligibility and documents', ckItems.elig) + grp('Endorsements', ckItems.req.filter((x) => x.h === 'Endorsement')) + grp('Aeronautical experience', ckItems.req.filter((x) => x.h === 'Experience')) + grp('Appendix requirements (' + esc(doc.num) + ')', ckItems.apx) + '<p class="xs muted">Items already confirmed on the plan start checked. Checks are your working record; they do not block signing.</p>'; };
+    const doneTxt = (t) => { const n = ((d.results[t.key] || {}).done || []).length; return n ? ' · ' + n + ' checked' : ''; };
     const isOralM = (m) => (m || 'oral') === 'oral' || m === 'both';
     const detail = (t, ct, portion) => {
       const codes = E.elementCodes(doc, t.area, t.task); const sel = new Set(ct.elements || []);
@@ -90,7 +113,7 @@
         ${t.task.references ? `<div class="db-sec"><div class="xs strong">References</div><div class="sm">${esc(t.task.references)}</div></div>` : ''}
         ${notes.length ? `<div class="db-sec"><div class="xs strong">Task notes</div>${notes.map((n) => `<blockquote class="sm">${esc(typeof n === 'string' ? n : n.text || '')}</blockquote>`).join('')}</div>` : ''}
         ${groups.length ? groups.map((g) => `<div class="db-sec"><div class="xs strong">${esc(LEAD[g.ty])}</div><ul class="db-els">${g.list.map(({ e, ref }) => { const par = parentOf(e); const na = !E.elementApplies(doc, t.task, e, p.test_profile.cls);
-          return `<li><span class="mono xs">${esc(ref)}</span> ${par ? `<span class="muted sm">${esc(par.text)} </span>` : ''}<span class="sm">${esc(e.text)}</span>${na ? ' <span class="pill warn">Not for ' + esc(p.test_profile.cls) + ' — not graded</span>' : ''}</li>`; }).join('')}</ul></div>`).join('') : '<div class="sm muted">No elements were selected for this task.</div>'}
+          return `<li${na ? '' : ' class="ck"'}>${na ? '' : `<label><input type="checkbox" data-el="${esc(ref)}" data-t="${t.key}" ${((d.results[t.key] || {}).done || []).includes(ref) ? 'checked' : ''} ${locked ? 'disabled' : ''}><span>`}<span class="mono xs">${esc(ref)}</span> ${par ? `<span class="muted sm">${esc(par.text)} </span>` : ''}<span class="sm">${esc(e.text)}</span>${na ? ' <span class="pill warn">Not for ' + esc(p.test_profile.cls) + ' — not graded</span>' : ''}${na ? '' : '</span></label>'}</li>`; }).join('')}</ul></div>`).join('') : '<div class="sm muted">No elements were selected for this task.</div>'}
         ${qsT.length ? `<div class="db-sec"><div class="xs strong">Planned questions (${qsT.length})</div><ol class="db-qs">${qsT.slice().sort((a, b) => ((codes.indexOf(a.ref) + 1 || 999) - (codes.indexOf(b.ref) + 1 || 999)) || ((a.seq || 9) - (b.seq || 9))).map((x) => `<li class="sm${x.seq === 2 ? ' q-fu' : ''}">${x.ref ? `<span class="mono xs muted">${esc(x.ref)}</span> ` : ''}${x.seq === 2 ? '<span class="pill info">Follow-up</span> ' : ''}${esc(x.prompt)}${x.expected ? `<div class="xs muted">Expected: ${esc(x.expected)}</div>` : ''}</li>`).join('')}</ol></div>` : ''}
         <div class="xs muted">Quoted from ${doc.url ? `<a href="${esc(doc.url)}" target="_blank" rel="noopener">${esc(doc.num)}</a>` : esc(doc.num)}. Grade against the current FAA document.</div></div>`;
     };
@@ -99,9 +122,9 @@
     const flight = tasks.filter((t) => (p.content.tasks[t.key].method || 'oral') !== 'oral');
     const openS = new Set();
     const section = (title, html, id) => `<details class="card db-brief" data-s="${id}" ${openS.has(id) ? 'open' : ''}><summary class="strong">${esc(title)}</summary>${html}</details>`;
-    const brief = (k) => { const b = (p.content.briefings || {})[k]; return b && b.trim() ? `<div class="sm" style="white-space:pre-wrap;margin-top:.5rem">${esc(b)}</div>` : '<p class="sm muted">No briefing written on the plan.</p>'; };
+    const brief = (k) => { const b = (p.content.briefings || {})[k]; return b && b.trim() ? `<div style="margin-top:.5rem">${b.split('\n').map((x) => x.trim()).filter(Boolean).map((x) => /:$/.test(x) || !/[a-z0-9]/i.test(x) ? `<div class="sm strong" style="margin:.5rem 0 .3rem">${esc(x)}</div>` : ckBox('brf:' + k + ':' + x.slice(0, 80), x)).join('')}</div>` : '<p class="sm muted">No briefing written on the plan.</p>'; };
     const infoHtml = () => { const ck = p.content.checkride || {}; const kl = p.content.ktests || []; const ak = p.content.aktr || [];
-      const rows = [['Applicant', app ? app.first_name + ' ' + app.last_name : ''], ['FTN', app && app.ftn], ['Test', ck.test_type || E.PURPOSE_LABEL[p.purpose]], ['Standard', doc.num + ' (' + doc.edition_date + ')'], ['IACRA application', ck.iacra_app_id], ['Recommending instructor', [ck.recommending_instructor, ck.instructor_cert_number].filter(Boolean).join(' · ')], ['School', ck.school], ['Knowledge test', kl.map((t) => E.ktCode(t) + (t.score ? ' ' + t.score + '%' : '')).join(', ') || 'None recorded']];
+      const rows = [['Applicant', app ? app.first_name + ' ' + app.last_name : ''], ['FTN', app && app.ftn], ['Test', ck.test_type || E.PURPOSE_LABEL[p.purpose]], ['Standard', doc.num + ' (' + doc.edition_date + ')'], ['IACRA application', ck.iacra_app_id], ['Recommending instructor', [ck.recommending_instructor, ck.instructor_cert_number].filter(Boolean).join(' · ')], ['School', ck.school], ...((p.test_profile.creditTasks || []).length ? [['Credited from the previous attempt', p.test_profile.creditTasks.join(', ')]] : []), ['Knowledge test', kl.map((t) => E.ktCode(t) + (t.score ? ' ' + t.score + '%' : '')).join(', ') || 'None recorded']];
       return `<table class="t" style="margin-top:.5rem">${rows.map(([k, v]) => `<tr><td class="sm muted" style="width:38%">${k}</td><td class="sm">${esc(v || '—')}</td></tr>`).join('')}</table>
         <div class="xs strong" style="margin:.5rem 0 .2rem">AKTR codes to be tested</div>${ak.length ? `<div class="chips">${ak.map((x) => `<span class="chip mono">${esc(x)}</span>`).join('')}</div>` : '<span class="sm muted">None</span>'}`; };
     const areaCards = (list, portion) => { if (!list.length) return `<div class="card"><p class="sm muted">No tasks are marked ${portion === 'ground' ? 'Oral' : 'Flight'}.</p></div>`;
@@ -111,15 +134,17 @@
       const ct = p.content.tasks[t.key];
       // A task flown and asked on the ground is graded in the flight portion; on the ground it shows its scenario and questions only.
       if (portion === 'ground' && ct.method === 'both') { const ok = 'g:' + t.key;
-        return `<div class="db-ref"><div class="task-row"><span class="tl">${t.key}</span><div class="tt"><div class="sm strong">${esc(t.task.title)}</div><div class="xs muted">Oral and flight · graded in the flight portion</div></div></div>
-          <details class="db-more" data-k="${ok}" ${openK.has(ok) ? 'open' : ''}><summary>Scenario and questions</summary>${detail(t, ct, 'ground')}</details></div>`; }
+        return `<div class="db-ref"><div class="task-row"><span class="tl">${t.key}</span><div class="tt"><div class="sm strong">${esc(t.task.title)}</div><div class="xs muted">Oral and flight · graded in the flight portion<span data-dn="${t.key}">${doneTxt(t)}</span></div></div></div>
+          <details class="db-more" data-k="${ok}" ${openK.has(ok) ? 'open' : ''}><summary>Scenario and questions</summary>${detail(t, ct, 'ground')}</details>
+          ${locked && !(d.results[t.key] || {}).note ? '' : `<input class="note" data-n="${t.key}" aria-label="Note for ${t.key}" placeholder="Note" value="${esc((d.results[t.key] || {}).note)}" ${locked ? 'disabled' : ''} style="margin:.45rem 0 0">`}</div>`; }
       const r = d.results[t.key] || {}; 
           const codes = (ct.elements || []);
-          return `<div class="db-task" data-k="${t.key}" data-p="${portion}"><div class="task-row"><span class="tl">${t.key}</span><div class="tt"><div class="sm strong">${esc(t.task.title)}</div><div class="xs muted">${esc({ oral: 'Oral', flight: 'Flight', both: 'Oral and flight' }[ct.method] || '')} · ${codes.length} element(s)</div></div>
+          return `<div class="db-task" data-k="${t.key}" data-p="${portion}"><div class="task-row"><span class="tl">${t.key}</span><div class="tt"><div class="sm strong">${esc(t.task.title)}</div><div class="xs muted">${esc({ oral: 'Oral', flight: 'Flight', both: 'Oral and flight' }[ct.method] || '')} · ${codes.length} element(s)<span data-dn="${t.key}">${doneTxt(t)}</span></div></div>
             <div class="grade" role="group" aria-label="Grade">${['S', 'U', 'NT'].map((x) => `<button type="button" class="g-${x} ${r.grade === x ? 'on' : ''}" data-g="${x}" ${locked ? 'disabled' : ''}>${x === 'NT' ? 'Not tested' : x === 'S' ? 'Sat' : 'Unsat'}</button>`).join('')}</div></div>
+            ${r.credit ? `<div class="xs" style="margin:.35rem 0 0"><span class="pill info">Credited last time</span> Satisfactory on the previous attempt. Leave it ungraded to rely on that credit, or test it again and grade it.</div>` : ''}
             ${r.grade === 'U' ? `<div class="xs muted" style="margin:.4rem 0 .2rem">Tap the element(s) that were not met (these go on the Notice of Disapproval):</div><div class="chips">${codes.map((x) => `<button type="button" class="chip ${(r.codes || []).includes(x) ? 'on' : ''}" data-c="${esc(x)}" title="${esc(elText[x] || '')}" ${locked ? 'disabled' : ''}>${esc(x)}</button>`).join('')}</div>` : ''}
             <details class="db-more" data-k="${t.key}" ${openK.has(t.key) ? 'open' : ''}><summary>Standards, elements and questions</summary>${detail(t, ct, portion)}</details>
-            ${r.grade || r.note ? `<input class="note" placeholder="Note" value="${esc(r.note)}" ${locked ? 'disabled' : ''} style="margin:.45rem 0 0">` : ''}</div>`;
+            ${locked && !r.note ? '' : `<input class="note" data-n="${t.key}" aria-label="Note for ${t.key}" placeholder="Note" value="${esc((d.results[t.key] || {}).note)}" ${locked ? 'disabled' : ''} style="margin:.45rem 0 0">`}</div>`;
     };
     const render = () => {
       tasks.forEach((t) => { const cs = E.elementCodes(doc, t.area, t.task); t.task.elements.forEach((e, i) => { elText[cs[i]] = e.text; }); });
@@ -130,7 +155,7 @@
         `<button type="button" class="btn ghost" id="hcBtn" aria-pressed="${document.body.classList.contains('hc')}">${document.body.classList.contains('hc') ? 'Normal contrast' : 'High contrast'}</button><a class="btn ghost" href="#/poa/${p.id}">Plan of action</a><a class="btn ghost" href="#/print/sheet/${p.id}">Paper grade sheet</a>${d.status === 'signed' ? `<a class="btn ghost" href="#/print/result/${p.id}">Print result</a>` : ''}`) +
         (d.status === 'signed' ? `<div class="banner ok">Signed ${fmtDT(d.signed_at)}. Fingerprint <span class="mono">${esc((d.signed_hash || '').slice(0, 20))}…</span>. This record is locked.</div><div id="dmsCard"></div>` : '') +
         `<div class="card"><div class="form-grid3"><label>Entry mode<select id="mode" ${locked ? 'disabled' : ''}><option value="tablet" ${d.entry_mode === 'tablet' ? 'selected' : ''}>Tablet (live)</option><option value="paper" ${d.entry_mode === 'paper' ? 'selected' : ''}>Transcribed from paper</option></select></label>
-          <label>Test date<input type="date" id="tdate" value="${esc(d.test_date)}" ${locked ? 'disabled' : ''}></label><div><div class="xs muted" style="margin-bottom:.3rem">Progress</div><div class="meter"><i id="dbMeter" style="width:${tasks.length ? Math.round(100 * g / tasks.length) : 0}%"></i></div><div class="xs" id="dbProg">${g} of ${tasks.length} tasks graded</div></div></div>
+          <label>Test date<input type="date" id="tdate" value="${esc(d.test_date)}" ${locked ? 'disabled' : ''}></label><div><div class="xs muted" style="margin-bottom:.3rem">Progress</div><div class="meter"><i id="dbMeter" style="width:${tasks.length ? Math.round(100 * g / tasks.length) : 0}%"></i></div><div class="xs" id="dbProg">${g} of ${tasks.length} tasks graded${anyCr() ? ' or credited' : ''}</div></div></div>
           <div class="db-time">
             ${['g', 'f'].map((w) => { const st = w === 'g' ? d.ground_start : d.flight_start, en = w === 'g' ? d.ground_end : d.flight_end; const run = st && !en;
               return `<div class="timer${run ? ' running' : ''}" id="tm${w}"><span class="xs muted">${w === 'g' ? 'Ground' : 'Flight'}</span> <span class="rec" aria-hidden="true"></span><b class="mono" id="t${w}">${clock(st, en)}</b>
@@ -145,6 +170,7 @@
           <div class="btn-row" style="margin-top:.2rem"><span class="xs muted" id="hobbsNote">${hobbsNote()}</span><span style="flex:1"></span><span class="xs muted" id="dbSave">${navigator.onLine ? '' : 'Offline — changes stay on this device'}</span></div></div>
         <div class="btn-row" style="justify-content:flex-end;margin:-.2rem 0 .6rem"><button type="button" class="btn ghost sm" id="dbExp">${openK.size >= tasks.length ? 'Collapse all' : 'Expand all'}</button></div>
         ${section('Applicant and test information', infoHtml(), 'info')}
+        ${section('Checkride requirements (' + ckCount() + ')', ckHtml(), 'req')}
         ${section('Pretest briefing', brief('pretest'), 'pre')}
         <h2 class="db-portion">Ground portion</h2>
         ${areaCards(ground, 'ground')}
@@ -166,11 +192,17 @@
       qsa('[data-g]', el).forEach((b) => b.onclick = () => {
         r.grade = r.grade === b.dataset.g ? null : b.dataset.g; if (r.grade !== 'U') r.codes = []; save();
         const t = tasks.find((x) => x.key === k); const w = document.createElement('div'); w.innerHTML = taskCard(t, el.dataset.p); const nu = w.firstElementChild; el.replaceWith(nu); bindTask(nu);
-        const g = graded(); const m = qs('#dbMeter', c); if (m) m.style.width = (tasks.length ? Math.round(100 * g / tasks.length) : 0) + '%'; const pg = qs('#dbProg', c); if (pg) pg.textContent = g + ' of ' + tasks.length + ' tasks graded';
+        const g = graded(); const m = qs('#dbMeter', c); if (m) m.style.width = (tasks.length ? Math.round(100 * g / tasks.length) : 0) + '%'; const pg = qs('#dbProg', c); if (pg) pg.textContent = g + ' of ' + tasks.length + ' tasks graded' + (anyCr() ? ' or credited' : '');
         const g2 = qs('[data-g="' + b.dataset.g + '"]', nu); if (g2) g2.focus();
       });
       qsa('[data-c]', el).forEach((b) => b.onclick = () => { const s = new Set(r.codes || []); s.has(b.dataset.c) ? s.delete(b.dataset.c) : s.add(b.dataset.c); r.codes = Array.from(s); b.classList.toggle('on'); save(); });
-      const n = qs('.note', el); if (n) n.oninput = () => { r.note = n.value; save(); };
+      bindNotes(el);
+    };
+    // Notes and element checks are shared between the ground and flight cards of the same task.
+    const bindNotes = (el) => {
+      qsa('.note', el).forEach((n) => { n.oninput = () => { const k = n.dataset.n; (d.results[k] = d.results[k] || {}).note = n.value; qsa('.note', c).forEach((o) => { if (o !== n && o.dataset.n === k) o.value = n.value; }); save(); }; });
+      qsa('[data-el]', el).forEach((b) => { b.onchange = () => { const k = b.dataset.t, ref = b.dataset.el; const r = d.results[k] = d.results[k] || {}; const s = new Set(r.done || []); b.checked ? s.add(ref) : s.delete(ref); r.done = Array.from(s);
+        qsa('[data-el]', c).forEach((o) => { if (o !== b && o.dataset.t === k && o.dataset.el === ref) o.checked = b.checked; }); const t = tasks.find((x) => x.key === k); qsa('[data-dn]', c).forEach((o) => { if (o.dataset.dn === k) o.textContent = doneTxt(t); }); save(); }; });
     };
     const bind = () => {
       if (d.status === 'signed' && A.dmsCard) A.dmsCard(qs('#dmsCard', c), { d, p, app, doc, tasks });
@@ -198,19 +230,20 @@
         d.flight_start = new Date().toISOString(); d.flight_end = null; rer(); };
       const stopF = () => { d.flight_end = new Date().toISOString(); if (hobbs() == null) setFlight(mins(d.flight_start, d.flight_end)); rer(); };
       [['#sg', startG], ['#xg', stopG], ['#sf', startF], ['#xf', stopF]].forEach(([id, fn]) => { const b = qs(id, c); if (b) b.onclick = fn; });
-      qsa('.db-task', c).forEach(bindTask);
+      qsa('.db-task', c).forEach(bindTask); qsa('.db-ref', c).forEach(bindNotes);
+      qsa('[data-ck]', c).forEach((b) => { b.onchange = () => { d.checks[b.dataset.ck] = b.checked ? b.dataset.l : false; const sm = qs('details[data-s="req"] > summary', c); if (sm) sm.textContent = 'Checkride requirements (' + ckCount() + ')'; save(); }; });
       qsa('input[name=oc]', c).forEach((r) => r.onchange = () => { d.outcome = r.value; save(); const y = window.scrollY; render(); window.scrollTo(0, y); });
       qs('#rem', c).oninput = (e) => { d.remarks = e.target.value; save(); };
       qs('#sign', c).onclick = async (e) => {
         if (!d.outcome) { toast('Select an outcome first.', true); return; }
         const ungraded = tasks.length - graded();
-        if (d.outcome === 'pass' && (ungraded || tasks.some((t) => d.results[t.key] && d.results[t.key].grade === 'U'))) { toast('A pass requires every task graded Satisfactory.', true); return; }
+        if (d.outcome === 'pass' && tasks.some((t) => (d.results[t.key] || {}).grade !== 'S' && !onCredit(t.key))) { toast('A pass requires every task graded Satisfactory' + (tasks.some((t) => (d.results[t.key] || {}).credit) ? ' or credited from the previous attempt.' : '.'), true); return; }
         if (d.outcome === 'fail' && !unsat().length) { toast('Mark at least one unsatisfactory element for a disapproval.', true); return; }
         if (!navigator.onLine) { toast('Connect to the internet to sign.', true); return; }
-        if (!(await confirmBox('Sign this debrief?', 'The result will be locked and fingerprinted. ' + (ungraded ? ungraded + ' task(s) are not graded. ' : '') + 'This cannot be edited afterwards.', 'Sign and lock'))) return;
+        if (!(await confirmBox('Sign this debrief?', 'The result will be locked and fingerprinted. ' + (ungraded ? ungraded + ' task(s) are not graded. ' : '') + (tasks.some((t) => onCredit(t.key)) ? tasks.filter((t) => onCredit(t.key)).length + ' task(s) rest on credit from the previous attempt. ' : '') + 'This cannot be edited afterwards.', 'Sign and lock'))) return;
         try {
           clearTimeout(saveT);
-          await q(sb.from('debriefs').update({ results: d.results, outcome: d.outcome, unsat_codes: unsat(), remarks: d.remarks || null, oral_minutes: d.oral_minutes ?? null, flight_hours: d.flight_hours ?? null, flight_minutes: d.flight_minutes ?? null, hobbs_start: d.hobbs_start ?? null, hobbs_end: d.hobbs_end ?? null, ground_start: d.ground_start || null, flight_start: d.flight_start || null, ground_end: d.ground_end || (d.ground_start ? new Date().toISOString() : null), flight_end: d.flight_end || (d.flight_start ? new Date().toISOString() : null), test_date: d.test_date || null, entry_mode: d.entry_mode }).eq('id', d.id));
+          await q(sb.from('debriefs').update({ results: d.results, checks: d.checks, outcome: d.outcome, unsat_codes: unsat(), remarks: d.remarks || null, oral_minutes: d.oral_minutes ?? null, flight_hours: d.flight_hours ?? null, flight_minutes: d.flight_minutes ?? null, hobbs_start: d.hobbs_start ?? null, hobbs_end: d.hobbs_end ?? null, ground_start: d.ground_start || null, flight_start: d.flight_start || null, ground_end: d.ground_end || (d.ground_start ? new Date().toISOString() : null), flight_end: d.flight_end || (d.flight_start ? new Date().toISOString() : null), test_date: d.test_date || null, entry_mode: d.entry_mode }).eq('id', d.id));
           const n = queue(); delete n[d.id]; localStorage.setItem(QKEY, JSON.stringify(n));
           await act(e.target, () => rpc('sign_debrief', { p_id: d.id }), 'Debrief signed'); A.route();
         } catch (_) {}

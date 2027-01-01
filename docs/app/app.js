@@ -562,6 +562,13 @@
 
   const A2 = () => window.SPOA;
   const AUTO_SCEN = new Set();
+  // Credit carried into a retest or continuation from the signed debrief of the previous attempt (d.poas = its plan).
+  function creditOf(d) {
+    const pp = d.poas || {}; const pt = (pp.content && pp.content.tasks) || {}; const tp = pp.test_profile || {};
+    const planned = Object.keys(pt).filter((k) => pt[k].included);
+    return E.creditFromAttempt({ results: d.results, plannedKeys: planned.length ? planned : Object.keys(d.results || {}), creditAreas: tp.creditAreas, creditTasks: tp.creditTasks, openTasks: tp.retestTasks });
+  }
+  const ELIG = [['identity', 'Applicant identity verified (government photo ID)'], ['iacra', 'IACRA application complete and signed by the recommending instructor'], ['knowledge', 'Knowledge test report valid and presented (or not required)'], ['endorsements', 'Required endorsements present (61.39 / 61.103-type eligibility)'], ['experience', 'Aeronautical experience meets the requirements for the certificate or rating'], ['medical', 'Medical certificate or medical eligibility appropriate'], ['aircraft', 'Aircraft and equipment suitable for the tasks (61.45); airworthiness documents reviewed']];
   function testTypeOf(p) {
     if (p.content && p.content.checkride && p.content.checkride.test_type) return p.content.checkride.test_type;
     const ins = p.test_profile.cert === 'instrument';
@@ -597,7 +604,7 @@
       <label id="heldL" style="display:none"><span id="heldT">Rating already held (for the Additional Rating Task Table)</span><select name="held"></select></label>
       <label id="typeL" style="display:none">Type designator<input name="typeDesignator" placeholder="e.g. CE-525S"></label>
       <label id="atpL" class="check" style="display:none;margin-top:1.6rem"><input type="checkbox" name="atpCert"> ATP certificate is also being issued on this test</label>
-      <label id="retL" class="full" style="display:none">Previous attempt (an Area of Operation is credited only if every planned task in it was graded satisfactory)<select name="retest"><option value="">Select a disapproval or discontinuance…</option>${prior.map((d) => `<option value="${d.id}" data-app="${d.applicant_id}">${fmtDate(d.test_date)} — ${d.outcome}</option>`).join('')}</select></label>
+      <label id="retL" class="full" style="display:none">Previous attempt (tasks graded satisfactory are credited; everything else is tested again)<select name="retest"><option value="">Select a disapproval or discontinuance…</option>${prior.map((d) => `<option value="${d.id}" data-app="${d.applicant_id}">${fmtDate(d.test_date)} — ${d.outcome}</option>`).join('')}</select></label>
       <label>Aircraft<select name="aircraft"><option value="">Select…</option>${acs.map((a) => `<option value="${a.id}" data-cls="${esc(a.class)}" data-type="${esc(a.type_designator || '')}">${esc(a.tail)} — ${esc(a.make_model)} (${esc(a.class)})</option>`).join('')}</select></label>
       <label>Planned test date<input type="date" name="test_date"></label>
       <label class="full">Location<input name="location" placeholder="e.g. KPBI, Atlantic Aviation"></label></div>
@@ -690,10 +697,7 @@
       if (prof.purpose === 'retest' || prof.purpose === 'continuation') {
         const d = prior.find((x) => x.id === f.retest.value);
         if (!d) { toast('Select the previous attempt.', true); return; }
-        const pp = d.poas || {}; const pt = (pp.content && pp.content.tasks) || {};
-        const planned = Object.keys(pt).filter((k) => pt[k].included);
-        const cr0 = E.creditFromAttempt({ results: d.results, plannedKeys: planned.length ? planned : Object.keys(d.results || {}), creditAreas: pp.test_profile && pp.test_profile.creditAreas });
-        prof.creditAreas = cr0.creditAreas; prof.retestTasks = cr0.retestTasks;
+        const pp = d.poas || {}; Object.assign(prof, creditOf(d));
         prof.retestOf = d.id; prof.retestDate = d.test_date || null; prof.retestStandard = pp.standard_id || null;
         if (pp.standard_id && pp.standard_id !== r.doc.id) toast('The previous attempt used a different standard. Review the carried-forward areas.', true);
         const gap = E.daysBetween(d.test_date, f.test_date.value || today());
@@ -762,6 +766,12 @@
       q(sb.from('documents').select('*').eq('poa_id', p.id).order('uploaded_at', { ascending: false })),
     ]);
     const editable = p.status === 'draft' && (can('org_admin') || (can('examiner') && p.examiner_id === S.ctx.user_id));
+    if (editable && p.test_profile.retestOf && !p.test_profile.creditTasks) { // drafts made before task credit existed: work it out from the earlier result
+      try {
+        const d0 = (await q(sb.from('debriefs').select('id,results,poas(test_profile,content)').eq('id', p.test_profile.retestOf).eq('status', 'signed')))[0];
+        if (d0) { const np = Object.assign({}, p.test_profile, creditOf(d0)); await q(sb.from('poas').update({ test_profile: np }).eq('id', p.id)); p.test_profile = np; }
+      } catch (_) {}
+    }
     const tasks = E.requiredTasks(doc, p.test_profile, { pinned: Object.keys((p.content && p.content.tasks) || {}).filter((k) => p.content.tasks[k].included) });
     const content = p.content;
     let step = params.get('step') || (editable ? 'tasks' : 'review');
@@ -821,7 +831,7 @@
     function paneSetup(el) {
       const pr = p.test_profile;
       el.innerHTML = `<div class="grid2"><div class="card"><h2>Test profile</h2><table class="t">
-        ${[['Purpose', E.PURPOSE_LABEL[p.purpose]], ['Certificate', E.CERT_LABEL[pr.cert]], ['Category / class', pr.cls + ' — ' + E.CLASS_LABEL[pr.cls]], pr.held ? ['Rating held', pr.held] : null, pr.typeDesignator ? ['Type designator', pr.typeDesignator] : null, p.purpose === 'type_rating' ? ['ATP certificate on this test', pr.atpCert ? 'Yes' : 'No'] : null, Array.isArray(pr.creditAreas) ? ['Areas credited from the previous attempt', pr.creditAreas.join(', ') || 'None'] : null, pr.retestTasks ? ['Tasks not passed last time', pr.retestTasks.join(', ') || 'None'] : null, pr.retestDate ? ['Previous attempt', fmtDate(pr.retestDate)] : null].filter(Boolean).map(([k, v]) => `<tr><td class="sm muted" style="width:42%">${k}</td><td class="sm">${esc(v)}</td></tr>`).join('')}
+        ${[['Purpose', E.PURPOSE_LABEL[p.purpose]], ['Certificate', E.CERT_LABEL[pr.cert]], ['Category / class', pr.cls + ' — ' + E.CLASS_LABEL[pr.cls]], pr.held ? ['Rating held', pr.held] : null, pr.typeDesignator ? ['Type designator', pr.typeDesignator] : null, p.purpose === 'type_rating' ? ['ATP certificate on this test', pr.atpCert ? 'Yes' : 'No'] : null, Array.isArray(pr.creditAreas) ? ['Areas credited from the previous attempt', pr.creditAreas.join(', ') || 'None'] : null, (pr.creditTasks || []).length ? ['Tasks credited from the previous attempt', pr.creditTasks.join(', ')] : null, pr.retestTasks ? ['Tasks not passed last time', pr.retestTasks.join(', ') || 'None'] : null, pr.retestDate ? ['Previous attempt', fmtDate(pr.retestDate)] : null].filter(Boolean).map(([k, v]) => `<tr><td class="sm muted" style="width:42%">${k}</td><td class="sm">${esc(v)}</td></tr>`).join('')}
         </table><p class="xs muted">The profile decides the governing standard and the required tasks. To change it, create a new plan.</p></div>
         <div class="card"><h2>Governing standard</h2><p class="sm"><b>${esc(doc.num)}</b> — ${esc(doc.title)}<br>Edition ${esc(doc.edition_date)} · ${esc((doc.ibr && doc.ibr.text) || 'Check 14 CFR 61.14 for the incorporated edition')}</p>
         <p class="xs muted mono">FAA file SHA-256 ${esc((p.standard_sha256 || '').slice(0, 32))}…</p><p class="sm"><a href="${esc(doc.url)}" target="_blank" rel="noopener">Open the FAA PDF</a></p></div></div>
@@ -1215,18 +1225,30 @@
       const at = content.attest = content.attest || {};
       const cc = comp();
       const isType = p.purpose === 'type_rating' || p.test_profile.typeDesignator;
-      const items = [['identity', 'Applicant identity verified (government photo ID)'], ['iacra', 'IACRA application complete and signed by the recommending instructor'], ['knowledge', 'Knowledge test report valid and presented (or not required)'], ['endorsements', 'Required endorsements present (61.39 / 61.103-type eligibility)'], ['experience', 'Aeronautical experience meets the requirements for the certificate or rating'], ['medical', 'Medical certificate or medical eligibility appropriate'], ['aircraft', 'Aircraft and equipment suitable for the tasks (61.45); airworthiness documents reviewed']];
+      const items = ELIG.slice();
       if (isType) items.push(['fig588', 'Type certificate holder listed in N 8900.610 Figure 5-88']);
       const regs = S.regs.quotes;
+      const kpiHtml = (cc) => `<div class="kpis small" style="grid-template-columns:repeat(2,1fr)"><div class="kpi"><div class="kpi-label">Met</div><div class="kpi-value" style="color:var(--ok)">${cc.counts.met || 0}</div></div><div class="kpi"><div class="kpi-label">Examiner attested</div><div class="kpi-value" style="color:var(--info)">${cc.counts.attested || 0}</div></div><div class="kpi"><div class="kpi-label">To review</div><div class="kpi-value" style="color:var(--warn)">${cc.counts.review || 0}</div></div><div class="kpi"><div class="kpi-label">Gaps</div><div class="kpi-value" style="color:var(--bad)">${cc.counts.gap || 0}</div></div></div>`;
+      const rowsHtml = (cc) => `${cc.rows.map((r) => { const qt = r.quoteKey ? regs[r.quoteKey] : null; return `<div class="comp-row"><div>${{ met: '<span class="pill ok">Met</span>', gap: '<span class="pill bad">Gap</span>', review: '<span class="pill warn">Review</span>', attested: '<span class="pill info">Attested</span>' }[r.status]}</div><div><div class="sm strong">${esc(qt ? qt.src : r.cite)}</div>${qt ? `<div class="quote">“${esc(qt.text)}”${qt.paraphrase ? ' <span class="xs muted">(summary)</span>' : ''}</div>` : ''}<div class="sm">${esc(r.evidence)}</div>${r.id === 'aktr' && r.status === 'gap' && editable ? '<button class="btn ghost sm" type="button" data-addak style="margin-top:.35rem">Add these codes to the plan</button>' : ''}</div></div>`; }).join('')}`;
       el.innerHTML = `<div class="grid2"><div class="card"><h2>Eligibility (examiner confirms)</h2>${items.map(([k, l]) => `<label class="check sm"><input type="checkbox" data-e="${k}" ${eg[k] ? 'checked' : ''} ${dis}><span>${esc(l)}</span></label>`).join('')}
         ${isType ? `<label class="sm">Crew complement for the test<select data-crew ${dis}><option value="">Select…</option>${['Single pilot', 'Pilot and copilot (SIC Required limitation applies)'].map((x) => `<option ${eg.crew === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>` : ''}
         ${(() => { const br = A2().briefReqFor(p.test_profile.cert, testTypeOf(p)); return br ? `<details style="margin-top:.6rem"><summary class="sm strong" style="cursor:pointer">Endorsements and experience to check (${esc(br.grade_label)} — ${esc(br.test_type)})</summary>${br.endorsements.length ? `<h3>Endorsements</h3><ul class="sm">${br.endorsements.map((x) => `<li>${esc(x.replace(/^- /, ''))}</li>`).join('')}</ul>` : ''}${br.experience.length ? `<h3>Aeronautical experience</h3><ul class="sm">${br.experience.map((x) => `<li${/^- /.test(x) ? ' style="margin-left:1rem;list-style:circle"' : ''}>${esc(x.replace(/^- /, ''))}</li>`).join('')}</ul>` : ''}<p class="xs muted">Examiner checklist from the JPJ plan of action. 14 CFR part 61 governs.</p></details>` : ''; })()}
         ${doc.kind === 'PTS' ? `<label class="check sm"><input type="checkbox" data-a="special_emphasis" ${at.special_emphasis ? 'checked' : ''} ${dis}><span>Special emphasis items in ${esc(doc.num)} will be evaluated throughout the test</span></label>` : ''}</div>
-        <div class="card"><h2>Summary</h2><div class="kpis small" style="grid-template-columns:repeat(2,1fr)"><div class="kpi"><div class="kpi-label">Met</div><div class="kpi-value" style="color:var(--ok)">${cc.counts.met || 0}</div></div><div class="kpi"><div class="kpi-label">Examiner attested</div><div class="kpi-value" style="color:var(--info)">${cc.counts.attested || 0}</div></div><div class="kpi"><div class="kpi-label">To review</div><div class="kpi-value" style="color:var(--warn)">${cc.counts.review || 0}</div></div><div class="kpi"><div class="kpi-label">Gaps</div><div class="kpi-value" style="color:var(--bad)">${cc.counts.gap || 0}</div></div></div>
+        <div class="card"><h2>Summary</h2><div id="ccKpi">${kpiHtml(cc)}</div>
         <p class="xs muted">Gaps must be resolved before finalizing. Review items are allowed but appear on the proof form.</p><a class="btn ghost sm" href="#/print/proof/${p.id}">Open proof of compliance</a></div></div>
+        ${leftOutCard(cc)}
         ${apxCard()}
-        <div class="card"><h2>Compliance checks</h2>${cc.rows.map((r) => { const qt = r.quoteKey ? regs[r.quoteKey] : null; return `<div class="comp-row"><div>${{ met: '<span class="pill ok">Met</span>', gap: '<span class="pill bad">Gap</span>', review: '<span class="pill warn">Review</span>', attested: '<span class="pill info">Attested</span>' }[r.status]}</div><div><div class="sm strong">${esc(qt ? qt.src : r.cite)}</div>${qt ? `<div class="quote">“${esc(qt.text)}”${qt.paraphrase ? ' <span class="xs muted">(summary)</span>' : ''}</div>` : ''}<div class="sm">${esc(r.evidence)}</div></div></div>`; }).join('')}</div>`;
+        <div class="card"><h2>Compliance checks</h2><div id="ccRows">${rowsHtml(cc)}</div></div>`;
       if (!editable) return;
+      qs('#ccRows', el).onclick = (e) => { if (!e.target.closest('[data-addak]')) return; // put missing knowledge test codes into their tasks
+        const miss = new Set(comp().aktrMissing); tasks.forEach((t) => { const ct = content.tasks[t.key]; if (!ct || !ct.included) return; E.elementCodes(doc, t.area, t.task).forEach((code) => { if (miss.has(code)) { ct.elements = (ct.elements || []).concat(code); (ct.why = ct.why || {})[code] = 'Knowledge test deficiency (AKTR)'; } }); });
+        save(); paneReview(el); render2(); };
+      const upd = () => { save(); const c2 = comp(); const ms = qs('#loState', el); if (ms) ms.innerHTML = loState(c2); qs('#ccKpi', el).innerHTML = kpiHtml(c2); qs('#ccRows', el).innerHTML = rowsHtml(c2); render2(); };
+      qsa('[data-lo]', el).forEach((i) => { i.oninput = () => { (content.tasks[i.dataset.lo] = content.tasks[i.dataset.lo] || { included: false, elements: [] }).excludeReason = i.value; upd(); }; });
+      const la = qs('#loAll', el); if (la) la.onclick = () => { const v = qs('#loWhy', el).value.trim(); if (v.length < 3) { toast('Enter a reason first.', true); return; } const fl = new Set(p.test_profile.failedTasks || []);
+        comp().missing.forEach((k) => { if (!fl.has(k)) (content.tasks[k] = content.tasks[k] || { included: false, elements: [] }).excludeReason = v; }); save(); paneReview(el); render2(); };
+      qsa('[data-lob]', el).forEach((b) => b.onclick = () => { const k = b.dataset.lob; const t = tasks.find((x) => x.key === k); const ct = content.tasks[k] = content.tasks[k] || { elements: [], method: defaultMethod(t) };
+        ct.included = true; ct.excludeReason = ''; if (!(ct.elements || []).length) { const s1 = E.selectElements(doc, t.area, t.task, { aktr: content.aktr || [], cls: p.test_profile.cls }); ct.elements = s1.selected; ct.why = s1.why; } save(); paneReview(el); render2(); });
       qsa('[data-e]', el).forEach((cb) => cb.onchange = () => { eg[cb.dataset.e] = cb.checked; save(); paneReview(el); render2(); });
       qsa('[data-a]', el).forEach((cb) => cb.onchange = () => { at[cb.dataset.a] = cb.checked; save(); paneReview(el); render2(); });
       const cr = qs('[data-crew]', el); if (cr) cr.onchange = () => { eg.crew = cr.value; save(); paneReview(el); render2(); };
@@ -1236,6 +1258,18 @@
       qsa('[data-apn]', el).forEach((ta) => ta.oninput = () => { const v = ta.value; if (v.trim()) ap.note[ta.dataset.apn] = v; else delete ap.note[ta.dataset.apn]; save(); });
       qsa('[data-apk]', el).forEach((cb) => cb.onchange = () => { if (cb.checked) ap.ack[cb.dataset.apk] = true; else delete ap.ack[cb.dataset.apk]; save(); paneReview(el); render2(); });
       const aa = qs('#apAll', el); if (aa) aa.onclick = () => { E.appendixFor(doc, { profile: p.test_profile, content, tasks }).items.forEach((it) => { ap.ack[it.id] = true; }); save(); paneReview(el); render2(); };
+    }
+    const loState = (cc) => cc.missing.length ? `<span class="pill bad">${cc.missing.length} still to resolve</span>` : '<span class="pill ok">All resolved</span>';
+    // Retest or continuation: acknowledge required tasks that are not in the plan.
+    function leftOutCard(cc) {
+      if (!['retest', 'continuation'].includes(p.purpose) || !cc.absent.length) return '';
+      const fl = new Set(p.test_profile.failedTasks || []); const can1 = cc.absent.filter((k) => !fl.has(k));
+      return `<div class="card" id="leftOut"><div class="card-head"><h2>Tasks left out of this ${p.purpose === 'retest' ? 'retest' : 'continuation'}</h2><span id="loState">${loState(cc)}</span></div>
+        <p class="sm">These tasks have no satisfactory grade from the previous attempt. Put each one back in the plan, or give the reason it is not being tested. Reasons print on the proof of compliance.</p>
+        ${editable && can1.length > 1 ? `<div class="lo-all"><label class="sm">One reason for all<input id="loWhy" maxlength="300" placeholder="For example: credited on the Notice of Disapproval dated 12/28/2026"></label><button class="btn ghost sm" id="loAll" type="button">Acknowledge all</button></div>` : ''}
+        ${cc.absent.map((k) => { const t = tasks.find((x) => x.key === k); const f = fl.has(k); return `<div class="lo-row"><div class="sm"><span class="mono">${esc(k)}</span> <b>${esc(t.task.title)}</b>${f ? ' <span class="pill bad">Unsat last time</span>' : ''}</div>
+          ${f ? '<div class="xs muted">This task was graded unsatisfactory, so it has to be tested again.</div>' : `<label class="xs">Reason it is not being tested<input data-lo="${esc(k)}" maxlength="300" ${dis} value="${esc((content.tasks[k] || {}).excludeReason)}"></label>`}
+          ${editable ? `<button class="btn ghost sm" type="button" data-lob="${esc(k)}">Put back in plan</button>` : ''}</div>`; }).join('')}</div>`;
     }
     function apxCard() {
       if (!(doc.appendix_items || []).length) return '';
@@ -1260,7 +1294,7 @@
   }
 
   // expose for other modules
-  Object.assign(window.SPOA, { pwTools, ktEditor, fetchAll, esc, qs, qsa, fmtDate, fmtDT, today, uid, rpc, q, act, busy, toast, friendly, go, org, roles, can, isOwner, shell, head, modal, confirmBox, loadStd, loadDocsDb, stdDoc, bindRows, statusPill, outcomePill, renderDocs, uploadDoc, ROLE_LABEL, ROLE_DESC, noOrg, AKTR_RE, aktrList, route });
+  Object.assign(window.SPOA, { pwTools, ktEditor, fetchAll, esc, qs, qsa, fmtDate, fmtDT, today, uid, rpc, q, act, busy, toast, friendly, go, org, roles, can, isOwner, shell, head, modal, confirmBox, loadStd, loadDocsDb, stdDoc, bindRows, statusPill, outcomePill, renderDocs, uploadDoc, ROLE_LABEL, ROLE_DESC, noOrg, AKTR_RE, aktrList, route, creditOf, testTypeOf, ELIG });
 
   // ---------- router ----------
   const ROUTES = [];

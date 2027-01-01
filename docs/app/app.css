@@ -374,7 +374,7 @@ li.q-fu, .db-qs .q-fu { margin-left: 1rem; }
 .os-more { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .7rem; }
 .os-more summary { cursor: pointer; }
 
-/* v0.2.14: tablet debrief, sign-in helpers, accessibility */
+/* v0.2.15: tablet debrief, sign-in helpers, accessibility */
 body.db-mode .sidebar { position: fixed; left: 0; top: 0; transform: translateX(-100%); transition: transform .2s; box-shadow: 0 0 40px rgba(0,0,0,.3); }
 body.db-mode .sidebar.open { transform: none; }
 body.db-mode .menu-btn { display: inline-flex; }
@@ -412,3 +412,11 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .print-bar .btn { min-height: 36px; }
 .start-list { padding-left: 1.2rem; margin: .3rem 0; }
 input[readonly] { background: var(--soft, #f4f5f7); color: var(--muted); }
+
+.lo-row { padding: .6rem 0; border-top: 1px solid var(--line); display: grid; gap: .35rem; justify-items: start; }
+.lo-row label { width: 100%; margin: 0; }
+.lo-all { display: flex; gap: .6rem; align-items: flex-end; margin-bottom: .6rem; flex-wrap: wrap; }
+.lo-all label { flex: 1 1 260px; margin: 0; }
+.db-els li.ck { list-style: none; margin-left: -1.1rem; }
+.db-els li.ck label { display: flex; gap: .5rem; align-items: flex-start; font-weight: 400; margin: 0; padding: .2rem 0; cursor: pointer; }
+.db-els li.ck input { flex: none; width: 1.15rem; height: 1.15rem; margin: .1rem 0 0; }

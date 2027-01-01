@@ -56,4 +56,23 @@ t('helicopter with wheels requires the wheel-gear task; skids does not', () => {
   assert.ok(w('wheels') > 0, 'no wheel task required'); assert.strictEqual(w('skids'), 0);
 });
 t('local date helper returns YYYY-MM-DD', () => assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(E.localDay())));
+// v0.2.15: task-level credit and acknowledged omissions, from a real private ASEL oral disapproval
+const J0 = { cert: 'private', cls: 'ASEL', purpose: 'practical_test' };
+const J = (() => { const planned = req(J0); const results = {}; ['I.A', 'I.B', 'I.C', 'I.F', 'I.G', 'IX.D', 'XI.A', 'VII.D'].forEach((k) => { results[k] = { grade: 'S' }; }); ['I.D', 'I.E', 'I.H'].forEach((k) => { results[k] = { grade: 'U' }; });
+  const plannedKeys = Array.from(new Set(planned.concat(Object.keys(results)))); return { results, plannedKeys }; })();
+const mk = (purpose, over) => { const prof = Object.assign({}, J0, { purpose }, E.creditFromAttempt(J), over || {}); const doc = resolve(prof); const tasks = E.requiredTasks(doc, prof); const content = { tasks: {} };
+  tasks.filter((x) => x.required).forEach((x) => { content.tasks[x.key] = { included: true, elements: E.elementCodes(doc, x.area, x.task), method: 'oral' }; });
+  return { prof, content, run: () => E.complianceChecks({ doc, profile: prof, tasks, content, priorPoas: [], aktr: [], testDate: '2027-01-01' }), req: tasks.filter((x) => x.required).map((x) => x.key) }; };
+t('retest credits tasks graded S inside a failed area', () => { const r = mk('retest'); assert.deepStrictEqual(r.req.filter((k) => k.startsWith('I.')), ['I.D', 'I.E', 'I.H']);
+  ['VII.D', 'IX.D', 'XI.A'].forEach((k) => assert.ok(!r.req.includes(k), k)); assert.ok(r.req.includes('VII.A')); assert.strictEqual(r.run().missing.length, 0); });
+t('retest gap can be acknowledged with a reason', () => { const r = mk('retest'); r.content.tasks['VII.A'].included = false; assert.ok(r.run().missing.includes('VII.A'));
+  r.content.tasks['VII.A'].excludeReason = 'Credited on the notice'; const c = r.run(); assert.strictEqual(c.missing.length, 0); const row = c.rows.find((x) => /VII\.A \(Credited/.test(x.evidence)); assert.strictEqual(row.status, 'review'); });
+t('task failed last time cannot be acknowledged away', () => { const r = mk('retest'); r.content.tasks['I.H'].included = false; r.content.tasks['I.H'].excludeReason = 'not needed'; assert.deepStrictEqual(r.run().missing, ['I.H']); });
+t('continuation gap can be acknowledged; an original test cannot', () => { const r = mk('continuation'); r.content.tasks['VII.A'].included = false; r.content.tasks['VII.A'].excludeReason = 'Done before'; assert.strictEqual(r.run().missing.length, 0);
+  const o = mk('practical_test', { creditAreas: [], creditTasks: [], failedTasks: [] }); o.content.tasks['VII.A'].included = false; o.content.tasks['VII.A'].excludeReason = 'Done before'; assert.deepStrictEqual(o.run().missing, ['VII.A']); });
+t('second retest keeps earlier credit and keeps left-out tasks open', () => { const a = E.creditFromAttempt(J); const keys = a.retestTasks.filter((k) => k !== 'VII.A'); const results = {}; keys.forEach((k) => { results[k] = { grade: 'S' }; }); results['I.H'] = { grade: 'U' };
+  const b = E.creditFromAttempt({ results, plannedKeys: keys, creditAreas: a.creditAreas, creditTasks: a.creditTasks, openTasks: a.retestTasks });
+  assert.ok(b.creditTasks.includes('I.A')); assert.deepStrictEqual(b.failedTasks, ['I.H']); assert.deepStrictEqual(b.retestTasks.slice().sort(), ['I.H', 'VII.A']); assert.ok(!b.creditAreas.includes('VII')); });
+t('a credited task left ungraded on the retest stays credited; graded U loses it', () => { const pk = ['I.A', 'I.D']; const a = E.creditFromAttempt({ plannedKeys: pk, results: { 'I.A': { credit: true, grade: 'NT' }, 'I.D': { grade: 'S' } } }); assert.deepStrictEqual(a.creditAreas, ['I']); assert.deepStrictEqual(a.retestTasks, []);
+  const b = E.creditFromAttempt({ plannedKeys: pk, creditTasks: ['I.A'], results: { 'I.A': { credit: true, grade: 'U' }, 'I.D': { grade: 'S' } } }); assert.deepStrictEqual(b.failedTasks, ['I.A']); assert.deepStrictEqual(b.creditAreas, []); });
 console.log(`\n${n - bad}/${n} passed`); process.exit(bad ? 1 : 0);

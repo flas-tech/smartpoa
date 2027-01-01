@@ -42,14 +42,18 @@
   }
   function taskKey(area, task) { return area.roman + '.' + task.letter; }
   function localDay(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
-  // 14 CFR 61.43(f): credit is given only for Areas of Operation passed. A failed or unfinished Task brings back its whole Area.
-  // prior = { results, plannedKeys (tasks included on the earlier plan), creditAreas (credit carried from an earlier retest) }
+  // Credit from an earlier attempt. 14 CFR 61.43(f) credits Areas of Operation passed; the ACS (Appendix 1) credits "only those Areas of
+  // Operation and the associated Tasks performed satisfactorily". A Task graded satisfactory is credited even when another Task in its Area was not.
+  // prior = { results, plannedKeys (tasks included on the earlier plan), creditAreas, creditTasks, openTasks (carried from an earlier retest) }
   function creditFromAttempt(prior) {
-    const res = prior.results || {}; const byArea = {};
-    (prior.plannedKeys || []).forEach((k) => { const a = k.split('.')[0]; (byArea[a] = byArea[a] || []).push(k); });
-    const credited = new Set(prior.creditAreas || []); const open = [];
-    Object.entries(byArea).forEach(([a, ks]) => { if (ks.every((k) => res[k] && res[k].grade === 'S')) credited.add(a); else { credited.delete(a); ks.forEach((k) => { if (!res[k] || res[k].grade !== 'S') open.push(k); }); } });
-    return { creditAreas: Array.from(credited), retestTasks: open };
+    const res = prior.results || {}; const byArea = {}; const planned = (prior.plannedKeys || []).filter((k) => /^[IVX]+\./.test(k));
+    planned.forEach((k) => { const a = k.split('.')[0]; (byArea[a] = byArea[a] || []).push(k); });
+    const credited = new Set(prior.creditAreas || []); const tasks = new Set(prior.creditTasks || []); const open = []; const failed = [];
+    Object.entries(byArea).forEach(([a, ks]) => { let all = true; ks.forEach((k) => { const g = res[k] && res[k].grade;
+      if (g === 'S') tasks.add(k); else if (g !== 'U' && (tasks.has(k) || credited.has(a) || (res[k] && res[k].credit))) { tasks.add(k); /* credit from an earlier attempt still stands */ } else { all = false; tasks.delete(k); open.push(k); if (g === 'U') failed.push(k); } }); if (all) credited.add(a); else credited.delete(a); });
+    // A task that was still open and was left off the last plan is not passed, so its Area is not complete either.
+    (prior.openTasks || []).forEach((k) => { if (planned.includes(k) || tasks.has(k)) return; open.push(k); credited.delete(k.split('.')[0]); });
+    return { creditAreas: Array.from(credited), creditTasks: Array.from(tasks), retestTasks: open, failedTasks: failed };
   }
   function daysBetween(a, b) { if (!a || !b) return null; return Math.round((new Date(b + 'T12:00:00') - new Date(String(a).slice(0, 10) + 'T12:00:00')) / 86400000); }
   function elementCodes(doc, area, task) {
@@ -243,8 +247,11 @@
         if (grp[task.letter] && !(task.classes && isAirplane && !task.classes.includes(cls))) { const g = grp[task.letter]; req = g.req; reason = g.why; alt = g.alt && g.alt.length ? g.alt : null; }
         if (req && (profile.purpose === 'retest' || profile.purpose === 'continuation') && Array.isArray(profile.creditAreas)) {
           const cont = profile.purpose === 'continuation';
+          const k0 = taskKey(area, task);
           if (profile.creditAreas.includes(area.roman)) { req = false; reason = cont ? 'Area completed satisfactorily before the discontinuance (credit per the Letter of Discontinuance)' : 'Area of Operation passed on the previous attempt (14 CFR 61.43(f) credit; examiner may re-evaluate any task)'; }
-          else reason = cont ? 'Area not completed when the test was discontinued; every required task in it is tested' : 'Area of Operation not passed on the previous attempt; every required task in it is tested (14 CFR 61.43(f))';
+          else if ((profile.creditTasks || []).includes(k0)) { req = false; reason = 'Credited: graded satisfactory ' + (cont ? 'before the discontinuance' : 'on the previous attempt') + ' (' + doc.num + ' credits Tasks performed satisfactorily; examiner may re-evaluate any task)'; }
+          else if ((profile.failedTasks || []).includes(k0)) reason = 'Unsatisfactory on the previous attempt; must be tested again';
+          else reason = cont ? 'Not completed when the test was discontinued' : 'Not passed on the previous attempt';
         } else if (req && (profile.purpose === 'retest' || profile.purpose === 'continuation') && profile.retestTasks && profile.retestTasks.length) {
           const cont = profile.purpose === 'continuation';
           if (!profile.retestTasks.includes(taskKey(area, task))) { req = false; reason = cont ? 'Completed satisfactorily before the discontinuance (credit per the Letter of Discontinuance)' : 'Passed on the previous attempt (examiner may re-evaluate any task)'; }
@@ -456,7 +463,14 @@
     const { doc, profile, content } = ctx;
     const included = new Set(Object.keys(content.tasks || {}).filter((k) => content.tasks[k].included));
     const req = ctx.tasks.filter((t) => t.required);
-    const missing = req.filter((t) => !included.has(t.key) && !(t.alt && t.alt.some((k) => included.has(k))));
+    const absent = req.filter((t) => !included.has(t.key) && !(t.alt && t.alt.some((k) => included.has(k))));
+    // Retest or continuation: the examiner may acknowledge a task left out, with a reason. A task graded unsatisfactory last time cannot be waived.
+    const isRe = profile.purpose === 'retest' || profile.purpose === 'continuation';
+    const acked = (t) => isRe && !(profile.failedTasks || []).includes(t.key) && String((content.tasks[t.key] || {}).excludeReason || '').trim().length >= 3;
+    const missing = absent.filter((t) => !acked(t)); const waived = absent.filter(acked);
+    const waivedTxt = waived.length ? ' ' + waived.length + ' task(s) left out and acknowledged by the examiner: ' + waived.map((t) => t.key + ' (' + String(content.tasks[t.key].excludeReason).trim() + ')').join('; ') + '.' : '';
+    const nCredit = isRe ? ctx.tasks.filter((t) => !t.required && !included.has(t.key) && (profile.creditTasks || []).includes(t.key)).map((t) => t.key) : [];
+    const creditTxt = nCredit.length ? ' Credited from the previous attempt: ' + nCredit.join(', ') + '.' : '';
     const isACS = doc.kind === 'ACS';
     const rows = [];
     const push = (id, quoteKey, cite, url, status, evidence) => rows.push({ id, quoteKey, cite, url, status, evidence });
@@ -468,10 +482,10 @@
       if (dd != null && dd > 60) push('retest_60', null, '14 CFR 61.43(f)', 'https://www.ecfr.gov/current/title-14/chapter-I/subchapter-D/part-61/section-61.43', 'review', 'This test is ' + dd + ' days after the previous attempt (' + profile.retestDate + '). Credit for passed areas applies only within 60 days of the Notice of Disapproval or Letter of Discontinuance. Confirm the credit still applies, or plan a full test.');
       if (profile.retestStandard && profile.retestStandard !== doc.id) push('retest_std', null, doc.num, stdUrl, 'review', 'The previous attempt used a different standard (' + profile.retestStandard + '). Confirm which tasks and areas carry credit.');
     }
-    push('cfr_61_43', null, '14 CFR 61.43(a)(1)', 'https://www.ecfr.gov/current/title-14/chapter-I/subchapter-D/part-61/section-61.43', missing.length ? 'gap' : 'met',
-      missing.length ? missing.length + ' required task(s) not in the plan: ' + missing.map((t) => t.key).join(', ') : 'All ' + req.length + ' required tasks from ' + doc.num + ' are in the plan.');
-    push('poa_all', isACS ? 'acs_poa' : 'o895d_ms_i', isACS ? doc.num + ', Introduction' : 'FAA Order 8000.95E', isACS ? stdUrl : null, missing.length ? 'gap' : 'met',
-      req.length + ' required tasks across ' + new Set(req.map((t) => t.area.roman)).size + ' Areas of Operation; ' + (req.length - missing.length) + ' included.');
+    push('cfr_61_43', null, '14 CFR 61.43(a)(1)', 'https://www.ecfr.gov/current/title-14/chapter-I/subchapter-D/part-61/section-61.43', missing.length ? 'gap' : waived.length ? 'review' : 'met',
+      (missing.length ? missing.length + ' required task(s) not in the plan: ' + missing.map((t) => t.key).join(', ') + '.' : waived.length ? (req.length - waived.length) + ' of ' + req.length + ' required tasks from ' + doc.num + ' are in the plan.' : 'All ' + req.length + ' required tasks from ' + doc.num + ' are in the plan.') + waivedTxt + creditTxt);
+    push('poa_all', isACS ? 'acs_poa' : 'o895d_ms_i', isACS ? doc.num + ', Introduction' : 'FAA Order 8000.95E', isACS ? stdUrl : null, missing.length ? 'gap' : waived.length ? 'review' : 'met',
+      req.length + ' required tasks across ' + new Set(req.map((t) => t.area.roman)).size + ' Areas of Operation; ' + (req.length - absent.length) + ' included.');
     if (isACS && doc.category === 'airplane') {
       const wrong = Array.from(included).map((k) => ctx.tasks.find((t) => t.key === k)).filter((t) => t && t.task.classes && !t.task.classes.includes(profile.cls));
       const wrongEl = [];
@@ -498,6 +512,7 @@
       push('addl', null, doc.num + ', Additional Rating Task Table', stdUrl, tbl ? 'met' : 'review',
         tbl ? 'Required tasks were taken from the Additional Rating Task Table for adding ' + profile.cls + ' with ' + profile.held + ' held.' : 'No Additional Rating Task Table entry for this combination; all tasks are treated as required. Confirm with the standard.');
     }
+    let aktrMiss = [];
     if (isACS) {
       let kMiss = [], rMiss = [], sMiss = [], aMiss = [];
       const aktr = new Set((ctx.aktr || []).map((c) => c.toUpperCase()));
@@ -517,6 +532,7 @@
       push('min_k', 'acs_min', doc.num + ', Introduction', stdUrl, kMiss.length ? 'gap' : 'met', kMiss.length ? 'No knowledge element selected in: ' + kMiss.join(', ') : 'At least one knowledge element selected in every included task that has one.');
       push('min_r', 'acs_min', doc.num + ', Introduction', stdUrl, rMiss.length ? 'gap' : 'met', rMiss.length ? 'No risk management element selected in: ' + rMiss.join(', ') : 'At least one risk management element selected in every included task that has one.');
       push('min_s', 'acs_min', doc.num + ', Introduction', stdUrl, sMiss.length ? 'review' : 'met', sMiss.length ? sMiss.length + ' skill element(s) not selected (allowed only where the standard says otherwise): ' + sMiss.slice(0, 12).join(', ') + (sMiss.length > 12 ? '…' : '') : 'All skill elements selected.');
+      aktrMiss = aMiss;
       push('aktr', 'acs_aktr', doc.num + ', Introduction', stdUrl, aMiss.length ? 'gap' : 'met',
         (ctx.aktr || []).length ? (aMiss.length ? 'AKTR codes not yet in the plan: ' + aMiss.join(', ') : aktrInScope.length + ' AKTR code(s) in scope, all included.' + ((ctx.aktr || []).length > aktrInScope.length ? ' ' + ((ctx.aktr || []).length - aktrInScope.length) + ' code(s) belong to tasks not on this test.' : '')) : 'No AKTR deficiency codes recorded for this applicant. Record them on the applicant if the knowledge test report lists any.');
     } else {
@@ -567,7 +583,7 @@
       push('crew', null, '14 CFR 61.43(b)', 'https://www.ecfr.gov/current/title-14/chapter-I/subchapter-D/part-61/section-61.43', el.crew ? 'attested' : 'review', el.crew ? 'Crew complement for the test: ' + el.crew + '.' : 'Record whether the test is single-pilot or with a copilot (SIC required limitation).');
     }
     const counts = rows.reduce((a, r) => (a[r.status] = (a[r.status] || 0) + 1, a), {});
-    return { rows, counts, coverage: cov, ready: !rows.some((r) => r.status === 'gap') };
+    return { rows, counts, coverage: cov, aktrMissing: aktrMiss, absent: absent.map((t) => t.key), missing: missing.map((t) => t.key), ready: !rows.some((r) => r.status === 'gap') };
   }
 
   // Briefing scripts carried over from the JPJ examiner plan of action (legacy system). Examiners edit per plan.
